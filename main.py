@@ -44,12 +44,12 @@ from google.genai import types as genai_types
 load_dotenv()
 
 # ============================ SOZLAMALAR ============================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "9210617689:AAFv_CXfwOG_Msib6M9qpjB1_Cw8oRwQipQ")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "AQ.Ab8RN6KAlZvxYEqIFZe1BSp9ADituTrdwe5HuaiFCel53p2oUw")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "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")
-DEFAULT_YOUTUBE_API_KEY = "AIzaSyCSQrQpRA827nh4GcN6V39BVQ4PgyVYv1E"
-YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY", DEFAULT_YOUTUBE_API_KEY).strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY", "").strip()
+PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "").strip()
 ADMIN_IDS_RAW = os.getenv("ADMIN_ID") or os.getenv("ADMIN_IDS", "6125160021")
 ADMIN_IDS = {int(x.strip()) for x in ADMIN_IDS_RAW.replace(";", ",").split(",") if x.strip() and x.strip().isdigit()}
 
@@ -57,8 +57,8 @@ def is_admin(user_id: int) -> bool:
     return bool(user_id and (user_id in ADMIN_IDS))
 
 AdminMsg = F.from_user.id.in_(ADMIN_IDS)
-DEFAULT_CARD_NUMBER = os.getenv("CARD_NUMBER", "8600 0000 0000 0000")
-DEFAULT_CARD_OWNER = os.getenv("CARD_OWNER", "Admin")
+DEFAULT_CARD_NUMBER = os.getenv("CARD_NUMBER", "").strip()
+DEFAULT_CARD_OWNER = os.getenv("CARD_OWNER", "").strip()
 TZ = ZoneInfo("Asia/Tashkent")
 BOT_START_TIME = datetime.now(TZ)
 
@@ -256,41 +256,31 @@ def init_db():
     CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY, value TEXT
     );
-    
-    CREATE TABLE IF NOT EXISTS giveaways (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        creator_id INTEGER,
-        channel_id INTEGER,
-        reward_type TEXT,
-        amount TEXT,
-        codes TEXT,
-        site TEXT,
-        winners_count INTEGER DEFAULT 1,
-        mode TEXT,
-        repeat_interval TEXT,
-        status TEXT DEFAULT 'active',
-        created_at TEXT,
-        ends_at TEXT,
-        post_message_id INTEGER,
-        winners TEXT DEFAULT '[]'
-    );
-    CREATE TABLE IF NOT EXISTS giveaway_participants (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        giveaway_id INTEGER,
-        user_id INTEGER,
-        username TEXT,
-        full_name TEXT,
-        joined_at TEXT,
-        claimed INTEGER DEFAULT 0,
-        UNIQUE(giveaway_id, user_id)
-    );
-
     CREATE TABLE IF NOT EXISTS subscriptions (
         user_id INTEGER PRIMARY KEY,
         plan_name TEXT DEFAULT 'start',
         expires_at TEXT,
         daily_posts_count INTEGER DEFAULT 0,
         last_post_date TEXT,
+        created_at TEXT
+    );
+
+    -- VOLTA AI Smart Content Memory & Channel Profiles
+    CREATE TABLE IF NOT EXISTS va_channel_profiles (
+        channel_id INTEGER PRIMARY KEY,
+        strategy TEXT DEFAULT '',
+        style TEXT DEFAULT '',
+        audience TEXT DEFAULT '',
+        content_plan TEXT DEFAULT '',
+        created_at TEXT,
+        updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS va_content_memory (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        channel_id INTEGER,
+        title TEXT,
+        topic TEXT,
+        content_type TEXT DEFAULT 'post',
         created_at TEXT
     );
     """)
@@ -322,12 +312,18 @@ def init_db():
         except Exception:
             pass
 
-    # Baza boshlang'ich sozlamalari
-    db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('card_number', ?)", (DEFAULT_CARD_NUMBER,))
-    db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('card_owner', ?)", (DEFAULT_CARD_OWNER,))
-    db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('gemini_api_key', ?)", (GEMINI_API_KEY,))
-    db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('groq_api_key', ?)", (GROQ_API_KEY,))
-    db.execute("INSERT INTO settings (key, value) VALUES ('youtube_api_key', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NULL OR value=''", (YOUTUBE_API_KEY,))
+    # Baza boshlang'ich sozlamalari (faqat mavjud bo'lsa xavfsiz yozish)
+    if DEFAULT_CARD_NUMBER:
+        db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('card_number', ?)", (DEFAULT_CARD_NUMBER,))
+    if DEFAULT_CARD_OWNER:
+        db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('card_owner', ?)", (DEFAULT_CARD_OWNER,))
+    if GEMINI_API_KEY:
+        db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('gemini_api_key', ?)", (GEMINI_API_KEY,))
+    if GROQ_API_KEY:
+        db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('groq_api_key', ?)", (GROQ_API_KEY,))
+    if YOUTUBE_API_KEY:
+        db.execute("INSERT INTO settings (key, value) VALUES ('youtube_api_key', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NULL OR value=''", (YOUTUBE_API_KEY,))
+    db.commit()
     
     # Mavjud foydalanuvchilarni obunalar jadvaliga sinxronlash
     try:
@@ -375,6 +371,19 @@ def now_utc():
     return datetime.now(timezone.utc)
 
 
+def parse_iso_utc(date_str) -> datetime | None:
+    """Sanani xavfsiz UTC datetime formatiga o'tkazadi (offset-naive vs offset-aware xatolarini 100% oldini oladi)."""
+    if not date_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(date_str).strip())
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
 def fmt(dt):
     return dt.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
 
@@ -391,10 +400,15 @@ def get_gemini_api_key():
     try:
         r = q("SELECT value FROM settings WHERE key='gemini_api_key'", one=True)
         if r and r["value"]:
-            return r["value"].strip()
+            val = str(r["value"]).strip()
+            if val:
+                return val
     except Exception:
         pass
-    return os.getenv("GEMINI_API_KEY", "AQ.Ab8RN6I4Sl3rZXMyL5C1J6ANVNLFUbANDfJTRhno8pFKT0huEA").strip()
+    env_k = os.getenv("GEMINI_API_KEY", "").strip()
+    if env_k:
+        return env_k
+    return ""
 
 
 def get_gemini_client():
@@ -406,15 +420,9 @@ async def test_gemini_key(key: str = None):
     test_k = key.strip() if key else get_gemini_api_key()
     if not test_k:
         return False, "Kalit kiritilmagan (bo'sh)!"
-    if test_k.startswith("AQ."):
-        return False, (
-            "Kiritilgan kalit formati noto'g'ri (AQ... bilan boshlanadi). "
-            "Google AI Studio API kaliti har doim «AIzaSy...» bilan boshlanadi! "
-            "Uni https://aistudio.google.com/app/apikey manzilidan «Create API key» bosib bepul olishingiz mumkin."
-        )
     try:
         test_client = genai.Client(api_key=test_k, http_options={"api_version": "v1beta"})
-        models_to_test = ["gemini-3.8-flash", GEMINI_MODEL, "gemini-2.5-flash", "gemini-1.5-flash", "gemini-flash-latest"]
+        models_to_test = [GEMINI_MODEL, "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
         last_e = ""
         for m in models_to_test:
             try:
@@ -437,10 +445,10 @@ def get_groq_api_key():
     try:
         r = q("SELECT value FROM settings WHERE key='groq_api_key'", one=True)
         if r and r["value"]:
-            return r["value"].strip()
+            return str(r["value"]).strip()
     except Exception:
         pass
-    return os.getenv("GROQ_API_KEY", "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").strip()
+    return os.getenv("GROQ_API_KEY", "").strip()
 
 
 async def ask_groq_ai(prompt: str, system_prompt: str = None, json_mode: bool = False):
@@ -457,7 +465,7 @@ async def ask_groq_ai(prompt: str, system_prompt: str = None, json_mode: bool = 
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": prompt})
 
-    models_to_try = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+    models_to_try = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
     for m in models_to_try:
         try:
             payload = {
@@ -491,7 +499,7 @@ async def test_groq_key(key: str = None):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {test_k}", "Content-Type": "application/json"}
     payload = {
-        "model": "qwen/qwen3.8-27b",
+        "model": "llama-3.3-70b-versatile",
         "messages": [{"role": "user", "content": "Salom"}],
         "max_tokens": 30
     }
@@ -509,11 +517,11 @@ async def test_groq_key(key: str = None):
 def get_youtube_api_key():
     try:
         r = q("SELECT value FROM settings WHERE key='youtube_api_key'", one=True)
-        if r and r["value"] and r["value"].strip():
-            return r["value"].strip()
+        if r and r["value"]:
+            return str(r["value"]).strip()
     except Exception:
         pass
-    return os.getenv("YOUTUBE_API_KEY", DEFAULT_YOUTUBE_API_KEY).strip()
+    return os.getenv("YOUTUBE_API_KEY", "").strip()
 
 
 async def test_youtube_key(key: str = None):
@@ -549,7 +557,7 @@ async def fetch_trending_youtube_videos(query: str, api_key: str = None, max_res
     Xatolik yuz berganda try-catch orqali bot to'xtab qolmaydi.
     """
     videos = []
-    active_key = (api_key or get_youtube_api_key() or DEFAULT_YOUTUBE_API_KEY).strip()
+    active_key = (api_key or get_youtube_api_key()).strip()
     seven_days_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
     
     # 1. Rasmiy YouTube Data API v3
@@ -704,8 +712,8 @@ def get_user_subscription(uid: int):
     exp_dt = None
     if expires_at and plan_name != "start":
         try:
-            exp_dt = datetime.fromisoformat(expires_at)
-            if exp_dt < now_utc():
+            exp_dt = parse_iso_utc(expires_at)
+            if exp_dt and exp_dt < now_utc():
                 plan_name = "start"
                 exp_dt = None
                 q("UPDATE subscriptions SET plan_name='start', expires_at=NULL WHERE user_id=?", (uid,), commit=True)
@@ -840,7 +848,9 @@ def generate_full_backup_data() -> dict:
     """Barcha jadvallardagi (foydalanuvchilar, kanallar, obunalar, sozlamalar) ma'lumotlarni yig'adi"""
     tables = [
         "users", "channels", "subscriptions", "settings",
-        "payments", "violations", "required", "recent_posts", "chat_insights"
+        "va_channel_profiles", "va_content_memory",
+        "payments", "violations", "required", "recent_posts",
+        "giveaways", "giveaway_participants", "chat_insights"
     ]
     backup = {
         "version": "2.0",
@@ -850,11 +860,7 @@ def generate_full_backup_data() -> dict:
     }
     for t in tables:
         try:
-            # recent_posts va chat_insights kabi og'ir jadvallardan faqat so'nggi ma'lumotlarni olish
-            if t in ("recent_posts", "chat_insights"):
-                rows = q(f"SELECT * FROM {t} ORDER BY rowid DESC LIMIT 200")
-            else:
-                rows = q(f"SELECT * FROM {t}")
+            rows = q(f"SELECT * FROM {t}")
             backup["tables"][t] = [dict(r) for r in rows]
         except Exception as e_t:
             logging.warning(f"Backup olishda jadval ({t}) xatosi: {e_t}")
@@ -939,7 +945,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                         r.get("bans", 0), r.get("detailed_prompt", ""), r.get("custom_hours", ""),
                         r.get("polls_sent", 0), r.get("current_topic", ""), r.get("arc_day", 1),
                         r.get("arc_total_days", 3), r.get("last_cliffhanger", ""), r.get("created_at", "")
-                    ), commit=False)
+                    ), commit=True)
                     ch_count += 1
                 except Exception as e_ch:
                     logging.warning(f"Kanal tiklash xatosi: {e_ch}")
@@ -958,7 +964,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                     """, (
                         u.get("user_id"), u.get("username"), u.get("full_name"),
                         u.get("plan"), u.get("expires_at"), u.get("banned", 0), u.get("joined_at")
-                    ), commit=False)
+                    ), commit=True)
                     u_count += 1
                 except Exception as e_u:
                     logging.warning(f"Foydalanuvchi tiklash xatosi: {e_u}")
@@ -981,12 +987,40 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                 except Exception as e_s:
                     logging.warning(f"Obuna tiklash xatosi: {e_s}")
 
+            # VOLTA AI Profillari
+            for prof in tables.get("va_channel_profiles", []):
+                try:
+                    q("""INSERT INTO va_channel_profiles (channel_id, strategy, style, audience, content_plan, created_at, updated_at)
+                         VALUES (?,?,?,?,?,?,?)
+                         ON CONFLICT(channel_id) DO UPDATE SET
+                            strategy=excluded.strategy, style=excluded.style, audience=excluded.audience,
+                            content_plan=excluded.content_plan, updated_at=excluded.updated_at
+                    """, (
+                        prof.get("channel_id"), prof.get("strategy", ""), prof.get("style", ""),
+                        prof.get("audience", ""), prof.get("content_plan", ""), prof.get("created_at", ""),
+                        prof.get("updated_at", "")
+                    ), commit=False)
+                except Exception:
+                    pass
+
+            # VOLTA AI Content Memory
+            for mem in tables.get("va_content_memory", []):
+                try:
+                    q("""INSERT INTO va_content_memory (channel_id, title, topic, content_type, created_at)
+                         VALUES (?,?,?,?,?)
+                    """, (
+                        mem.get("channel_id"), mem.get("title", ""), mem.get("topic", ""),
+                        mem.get("content_type", "post"), mem.get("created_at", "")
+                    ), commit=False)
+                except Exception:
+                    pass
+
             # Sozlamalar
             for st in tables.get("settings", []):
                 try:
                     q("""INSERT INTO settings (key, value) VALUES (?,?)
                          ON CONFLICT(key) DO UPDATE SET value=excluded.value
-                    """, (st.get("key"), st.get("value")), commit=False)
+                    """, (st.get("key"), st.get("value")), commit=True)
                     st_count += 1
                 except Exception:
                     pass
@@ -994,12 +1028,9 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
             # Majburiy kanallar
             for req in tables.get("required", []):
                 try:
-                    q("INSERT OR IGNORE INTO required (chat) VALUES (?)", (req.get("chat"),), commit=False)
+                    q("INSERT OR IGNORE INTO required (chat) VALUES (?)", (req.get("chat"),), commit=True)
                 except Exception:
                     pass
-
-            # Barcha jadvallarni bitta tranzaksiyada tezkor commit qilish (100x tezlashadi)
-            db.commit()
 
         # 2. Qadimgi ro'yxat shaklidagi zaxira formati
         elif isinstance(data, list):
@@ -1025,7 +1056,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                         r.get("bans", 0), r.get("detailed_prompt", ""), r.get("custom_hours", ""),
                         r.get("polls_sent", 0), r.get("current_topic", ""), r.get("arc_day", 1),
                         r.get("arc_total_days", 3), r.get("last_cliffhanger", ""), r.get("created_at", "")
-                    ), commit=False)
+                    ), commit=True)
                     ch_count += 1
                 except Exception as e_old_ch:
                     logging.warning(f"Kanal tiklash xatosi: {e_old_ch}")
@@ -1079,7 +1110,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                     """, (
                         u.get("user_id"), u.get("username"), u.get("full_name"),
                         u.get("plan"), u.get("expires_at"), u.get("banned", 0), u.get("joined_at")
-                    ), commit=False)
+                    ), commit=True)
                     u_count += 1
             except Exception:
                 pass
@@ -1096,7 +1127,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                     """, (
                         s.get("user_id"), s.get("plan_name", "start"), s.get("expires_at"),
                         s.get("daily_posts_count", 0), s.get("last_post_date"), s.get("created_at")
-                    ), commit=False)
+                    ), commit=True)
                     sub_count += 1
             except Exception:
                 pass
@@ -1107,7 +1138,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                     st = dict(r)
                     q("""INSERT INTO settings (key, value) VALUES (?,?)
                          ON CONFLICT(key) DO UPDATE SET value=excluded.value
-                    """, (st.get("key"), st.get("value")), commit=False)
+                    """, (st.get("key"), st.get("value")), commit=True)
                     st_count += 1
             except Exception:
                 pass
@@ -1254,7 +1285,6 @@ def restore_user_backup(uid: int, json_data: dict) -> tuple[bool, str]:
           ), commit=True)
         restored_count += 1
         
-    db.commit()
     auto_backup_channels()
     return True, f"✅ <b>Shaxsiy zaxirangiz muvaffaqiyatli tiklandi!</b>\n\nTiklandi: <b>{restored_count} ta</b> kanal va ularning barcha shaxsiy sozlamalari."
 
@@ -1295,8 +1325,8 @@ def ik(*rows):
 MENU = types.ReplyKeyboardMarkup(
     keyboard=[
         [types.KeyboardButton(text="➕ Kanal ulash"), types.KeyboardButton(text="📺 Kanallarim")],
-        [types.KeyboardButton(text="🎁 Sovrinli O'yin (UC / Promo)"), types.KeyboardButton(text="💾 Shaxsiy Zaxira")],
         [types.KeyboardButton(text="💎 Tariflar & To'lov"), types.KeyboardButton(text="👤 Profilim")],
+        [types.KeyboardButton(text="💾 Shaxsiy Zaxira")],
     ],
     resize_keyboard=True,
 )
@@ -1464,27 +1494,9 @@ async def check_sub(cb: types.CallbackQuery):
 async def cmd_start(m: types.Message, state: FSMContext):
     await state.clear()
     register_user(m.from_user)
-    
-    # Deep linking: Giveaway qo'shilish yoki yutuqni olish
-    parts = (m.text or "").split()
-    if len(parts) > 1 and parts[1].startswith("give_"):
-        try:
-            giveaway_id = int(parts[1].split("_")[1])
-            await handle_giveaway_start(m, giveaway_id)
-            return
-        except Exception as e_give:
-            logging.error(f"Giveaway start xatosi: {e_give}")
     admin_hint = "\n\n👑 <b>Siz bot adminisiz!</b> Boshqaruv paneli: /admin" if m.from_user.id in ADMIN_IDS else ""
-    u_plan, u_exp = get_user_plan(m.from_user.id)
-    plan_info = f"⭐️ <b>Sizning joriy tarifingiz:</b> <code>{PLANS[u_plan]['name']}</code>"
-    if u_plan != "start" and u_exp:
-        plan_info += f" <i>(Tugaydi: {fmt(u_exp)})</i>"
-    else:
-        plan_info += " <i>(Muddatsiz / Bepul)</i>"
-
     await m.answer(
         f"👋 <b>Assalomu alaykum, {html.escape(m.from_user.full_name)}!</b>\n\n"
-        f"{plan_info}\n\n"
         "🚀 <b>Professional AI Kanal & Guruh Menejeri</b>ga xush kelibsiz!\n\n"
         "⚡️ <b>Imkoniyatlarimiz:</b>\n"
         "• <b>Rang-barang Postlar</b> — Real keyslar, bepul xostinglar (Render, PythonAnywhere), "
@@ -1532,7 +1544,7 @@ async def profile(m: types.Message, state: FSMContext):
     sub = get_user_subscription(m.from_user.id)
     plan = sub["plan_name"]
     exp = sub["expires_at"]
-    joined = datetime.fromisoformat(u["joined_at"]) if u and u["joined_at"] else now_utc()
+    joined = parse_iso_utc(u["joined_at"]) if u and u["joined_at"] else now_utc()
     await m.answer(
         "👤 <b>FOYDALANUVCHI PROFILI</b>\n\n"
         f"🆔 <b>Sizning ID:</b> <code>{m.from_user.id}</code>\n"
@@ -1657,7 +1669,7 @@ async def user_bk_process_file(m: types.Message, state: FSMContext):
         )
     
     await state.clear()
-    status_msg = await m.answer("⏳ <b>Shaxsiy zaxira fayli qabul qilindi va bazaga tiklanmoqda...</b>\n\n⚠️ <i>Bu jarayon 1-2 daqiqa vaqt olishi mumkin, iltimos kuting!</i>")
+    status_msg = await m.answer("⏳ <b>Shaxsiy zaxira fayli tekshirilmoqda va tiklanmoqda...</b>")
     
     temp_dir = "temp_backups"
     os.makedirs(temp_dir, exist_ok=True)
@@ -1723,6 +1735,10 @@ async def receipt_wrong(m: types.Message):
 
 def apply_plan(uid, plan_key, days=PLAN_DAYS):
     cur_plan, exp = get_user_plan(uid)
+    if isinstance(exp, str):
+        exp = parse_iso_utc(exp)
+    elif exp and isinstance(exp, datetime) and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
     if plan_key == "start":
         new_exp = None
     else:
@@ -2312,14 +2328,14 @@ def generate_niche_adaptive_post_and_poll(c, theme=None):
         }
         
         poll_q_list = [
-            "Qaysi biri osonroq? 💻",
-            "Loyihang bormi? 🚀",
-            "Eng yaxshi dasturlash tili? ⚡️"
+            "Kanalimizda navbatdagi amaliy dars qaysi mavzuda bo'lsin? 🚀",
+            "Botingiz yoki veb-saytingizni bepul xostingga qo'yganmisiz? 🌐",
+            "Siz ko'proq qaysi yo'nalishga qiziqasiz? 💻"
         ]
         poll_opts_list = [
-            ["Frontend (Dizayn) 🎨", "Backend (Mantiq) ⚙️", "Ikkalasi ham qiyin 😂"],
-            ["Ha, ishlayapman 🔥", "Rejada bor 💡", "Hali boshlamadim 🤔"],
-            ["Python 🐍", "JavaScript 🌐", "C++ / Java ⚡️"]
+            ["Telegram botlar va Python 🤖", "Web-saytlar va Frontend 💻", "Sun'iy intellekt (AI) integratsiyasi ⚡️", "Real keyslar va sotish sirlari 💡"],
+            ["Ha, Render/PythonAnywhere ishlataman ✅", "Yo'q, hali bilmayman 🤔", "Kompyuterimda ishlaydi 💻", "Tekin xosting qo'llanmasi kerak 📝"],
+            ["Backend va botlar ⚙️", "Frontend va saytlar 🎨", "AI va Data Science 🧠", "IT loyihalarni sotish va biznes 💰"]
         ]
 
     # 3. Biznes / Startap / Savdo
@@ -2374,14 +2390,14 @@ def generate_niche_adaptive_post_and_poll(c, theme=None):
         }
         
         poll_q_list = [
-            "Biznesda eng muhimi nima? 💡",
-            "Mijoz qayerdan topiladi? 📢",
-            "Loyihang bormi? 🚀"
+            "Biznes yoki startap boshlashda siz uchun eng katta to'siq nima? 💡",
+            "Mijozlarni jalb qilishda eng samarali usul qaysi deb o'ylaysiz? 📢",
+            "Shaxsiy loyihangizni qachon ishga tushirmoqchisiz? 🚀"
         ]
         poll_opts_list = [
-            ["Mijoz topish 📢", "Katta pul 💰", "Yaxshi jamoa 🤝"],
-            ["Telegram tarmoqlari 📱", "Tavsiyalar (Sarafan) 🤝", "Reklama / Target 🎯"],
-            ["Ha, faol ishlayapman 🔥", "Rejalashtiryapman 💡", "G'oya qidiryapman 🤔"]
+            ["Boshlang'ich kapital topish 💰", "Mijozlarni jalb qilish (Marketing) 📢", "To'g'ri g'oya tanlash 🎯", "Jamoa va intizom ⏳"],
+            ["Telegram va ijtimoiy tarmoqlar 📱", "Tavsiyalar (Sarafan marketing) 🤝", "Target va to'g'ridan-to'g'ri reklama 🎯", "Shaxsiy brend va blog yuritish ✨"],
+            ["Hozirda faol ishlayapman 🔥", "Shu oy ichida boshlayman 🚀", "Hali rejalashtiryapman 🤔", "G'oya qidiryapman 💡"]
         ]
 
     # 4. Gaming / PUBG / Kibersport
@@ -2436,9 +2452,9 @@ def generate_niche_adaptive_post_and_poll(c, theme=None):
             ),
             "funny_memes": (
                 f"😂 <b>PUBG o'ynaydigan har bir do'stimizga tanish holat:</b>\n\n"
-                f"— «Og'ayni, bitta kishi qoldi, rush qil, qoni 1 HP!» 🗣\n"
+                f"— «Og'ayni, bitta kishi qoldi, rush qil, qoni bitta urushlik!» 🗣\n"
                 f"— Yugurib borsang: 4 kishi to'liq tarkib bilan kutib olib, 1 soniyada lobbiga jo'natishadi! 💀😂\n\n"
-                f"💡 <i>Agar sheriging «qoni 1 HP» desa, shoshilma — pana joyda (ukritiyada) turib, xavotir olmasdan ehtiyotkor o'yna!</i> 🏃‍♂️💨"
+                f"💡 <i>Agar sheriging «qoni bitta» desa, shoshilma, xavotir olma, avval burchaklarni tekshirib keyin o'tib ket!</i> 🏃‍♂️💨"
             ),
             "expert_guide": (
                 f"💎 <b>Ekspert Maslahati: Butkemp va Pochinkida omon qolishning 3 temir qoidasi</b>\n\n"
@@ -2451,16 +2467,16 @@ def generate_niche_adaptive_post_and_poll(c, theme=None):
         }
         
         poll_q_list = [
-            "Close combatda eng zo'ri? 💥",
-            "Sening o'yin uslubing? 🎮",
-            "Qaysi xaritani yoqtirasan? 🗺",
-            "Qurilmang nima? 📱"
+            "Sen PUBG Mobile'da qaysi qurilmada o'ynaysan? 📱",
+            "Yaqin masofada (Close Combat) sen uchun qaysi qurol eng kuchli? 💥",
+            "Sening PUBG dagi hozirgi K/D ko'rsatkiching qancha? 📊",
+            "Sen ko'proq qaysi xaritada o'ynaysan? 🗺"
         ]
         poll_opts_list = [
-            ["M416 🎯", "DBS / Shotgun 🔥", "UZI / Vector ⚡️"],
-            ["Faqat rush 🔥", "Pana joy (Cover) 🛡", "Snayper (Uzoqdan) 🎯"],
-            ["Erangel 🌲", "Livik ⚡️", "Sanhok 🌴"],
-            ["Telefon 📱", "iPad / Planshet 📟", "Emulyator 🖥"]
+            ["Telefon (Android / iPhone) 📱", "iPad / Planshet 📟", "PC (Emulyator) 🖥", "Hali o'ynamayman 👀"],
+            ["DBS / Shotgun 🔥", "M416 (Stabil sprey) 🎯", "UZI / Vector (Tezkor otish) ⚡️", "AKM / Beryl M762 (Katta damage) 💣"],
+            ["5+ K/D (Kibersportchi) 🏆", "3 - 5 K/D (Tajribali) ⚡️", "1.5 - 3 K/D (O'rtacha) 🎯", "1 dan past (Erkakcha rush qilaman) 😂"],
+            ["Erangel (Pochinki, Sosnovka) 🌲", "Sanhok (Butkemp, Paradise) 🌴", "Livik (Tezkor matchlar) ⚡️", "Miramar / Boshqa 🏜"]
         ]
 
     # 5. Universal / Boshqa sohalar
@@ -2965,8 +2981,8 @@ MUHIM TALABLAR:
 2. Dastlabki 1-2 qatorda diqqatni tortuvchi kuchli sarlavha (Hook / Pattern Interrupt).
 3. Asosiy qism: qisqa, bo'limlarga bo'lingan, ortiqcha suvsiz mazmun.
 4. Matn shriftlari faqat Telegram ruxsat bergan HTML teglari bilan: qalin (<b>...</b>), muhim jumlalar (<i>...</i>), parametr va kodlar (<code>...</code>). Hech qachon <br>, <p>, <div> ishlatma!
-5. poll_question: JUDA QISQA (30-60 belgi), lo'nda va darhol qiziqish uyg'otuvchi so'rovnoma savoli. Uzun matnlar qat'iyan taqiqlanadi!
-6. poll_options: Faqat 3 ta juda qisqa variant (har biri 2-4 so'z, emojilar bilan). Masalan: ["Ha, albatta! 🔥", "Yo'q, hali 🤔", "Sinab ko'raman 💡"].
+5. poll_question: Aynan «{c['title']}» kanali mavzusi ({c['niche']}) bo'yicha 1 ta o'ta qiziq so'rovnoma savoli (maksimal 200 belgi).
+6. poll_options: Ushbu savolga mos 3-4 ta takrorlanmas variant.
 {img_style_line}
 
 Javobni FAQAT toza JSON formatida qaytar:
@@ -2981,9 +2997,9 @@ Javobni FAQAT toza JSON formatida qaytar:
     # 5. Gemini API chaqiruvi: Rasmiy Google Search Grounding vositasi
     # (Alohida yangi API kalit shart emas, mavjud GEMINI_API_KEY bilan ishlaydi)
     client = get_gemini_client()
-    # Rasmiy Google Search Grounding vositasi (Google'dan eng so'nggi real faktlarni olish)
-    gemini_tools = [genai_types.Tool(google_search=genai_types.GoogleSearch())]
-    models_to_try = ["gemini-2.5-flash", "gemini-1.5-flash", GEMINI_MODEL, "gemini-3.8-flash", "gemini-flash-latest"]
+    # Rasmiy Google Search Grounding vositasi (@google/genai types.Tool(google_search=...))
+    gemini_tools = [genai_types.Tool(google_search=genai_types.GoogleSearch())] if has_grounding else None
+    models_to_try = [GEMINI_MODEL, "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
 
     for m in models_to_try:
         try:
@@ -3488,8 +3504,8 @@ async def scheduled_tasks():
             recent_last = q("SELECT created_at FROM recent_posts WHERE channel_id=? ORDER BY created_at DESC LIMIT 1", (cid,), one=True)
             if recent_last and recent_last["created_at"]:
                 try:
-                    last_dt = datetime.fromisoformat(recent_last["created_at"])
-                    if (now_utc() - last_dt).total_seconds() < 45 * 60:
+                    last_dt = parse_iso_utc(recent_last["created_at"])
+                    if last_dt and (now_utc() - last_dt).total_seconds() < 45 * 60:
                         logging.info(f"Kanal {cid} uchun ushbu soatda post chiqarilgan (idempotency tekshiruvi).")
                         continue
                 except Exception:
@@ -3503,12 +3519,15 @@ async def scheduled_tasks():
 async def expiry_reminders():
     now = now_utc()
     for u in q("SELECT user_id, plan, expires_at FROM users WHERE plan IS NOT NULL AND expires_at IS NOT NULL"):
-        left = datetime.fromisoformat(u["expires_at"]) - now
+        exp_dt = parse_iso_utc(u["expires_at"])
+        if not exp_dt:
+            continue
+        left = exp_dt - now
         if timedelta(0) < left <= timedelta(days=1) or timedelta(days=2) < left <= timedelta(days=3):
             try:
                 await bot.send_message(
                     u["user_id"],
-                    f"⏳ <b>Eslatma:</b> Sizning <b>{PLANS[u['plan']]['name']}</b> tarifingiz <b>{fmt(datetime.fromisoformat(u['expires_at']))}</b> da tugaydi.\n"
+                    f"⏳ <b>Eslatma:</b> Sizning <b>{PLANS[u['plan']]['name']}</b> tarifingiz <b>{fmt(exp_dt)}</b> da tugaydi.\n"
                     "Uzluksiz postlar va xizmatlar uchun «💎 Tariflar & To'lov» bo'limi orqali uzaytirishingiz mumkin."
                 )
             except Exception:
@@ -3645,9 +3664,10 @@ async def group_handler(m: types.Message):
     q("UPDATE channels SET group_messages = group_messages + 1 WHERE group_id=?", (chat_id,), commit=True)
     
     c = q("SELECT * FROM channels WHERE group_id=? AND active=1", (chat_id,), one=True)
+    c_dict = dict(c) if c else {}
     is_vip = False
-    if c and c.get("owner_id"):
-        sub = get_user_subscription(c["owner_id"])
+    if c_dict and c_dict.get("owner_id"):
+        sub = get_user_subscription(c_dict["owner_id"])
         is_vip = (sub["plan_info"].get("moderation") == "vip")
 
     # Adminlikni tekshirish
@@ -3671,8 +3691,7 @@ async def group_handler(m: types.Message):
         if SCAM_RE.search(full_check_text):
             return await handle_violation(m, chat_id, "guruhda firibgarlik, stavka, spam va noqonuniy reklamalar qat'iyan man etiladi", is_vip=is_vip)
     
-    c = q("SELECT * FROM channels WHERE group_id=? AND active=1", (chat_id,), one=True)
-    channel_id = c["channel_id"] if c else 0
+    channel_id = c_dict.get("channel_id", 0)
     
     if user and len(text_content) > 5 and not text_content.startswith("/"):
         q("INSERT INTO chat_insights (channel_id, user_id, user_name, text, created_at) VALUES (?,?,?,?,?)",
@@ -3682,44 +3701,30 @@ async def group_handler(m: types.Message):
     replied = m.reply_to_message and m.reply_to_message.from_user and m.reply_to_message.from_user.id == me.id
     mentioned = f"@{me.username.lower()}" in text_content.lower()
     
-    # 2-AI CHAT: Guruhdagi muloqotni faol kuzatish va jonli odamdek javob berish
-    is_question = any(w in text_content.lower() for w in [
-        "?", "qanday", "qaysi", "nima", "qanaqa", "kim", "qayerda", "kerak",
-        "maslahat", "yordam", "fikr", "necha", "aytvor", "aytvorilar", "tushuntir",
-        "biladi", "bormi", "bo'ladimi", "qilsam", "muammo", "xato", "ochmayapti"
-    ])
-    is_greeting = any(w in text_content.lower() for w in ["salom", "assalom", "qalaysiz", "qalesilar", "tuzikmisiz", "charchamang"])
-
-    should_respond = replied or mentioned or is_question or (is_greeting and len(text_content) < 25)
-
-    if should_respond and len(text_content.strip()) > 3:
+    if replied or mentioned:
         clean_query = re.sub(f"@{me.username}", "", text_content, flags=re.I).strip()
-        niche_desc = c['niche'] if c else "Texnologiya, geyming va internet loyihalari"
-        
         system_prompt = (
-            f"Sen ushbu guruhning juda samimiy, xushmuomala, tirishqoq va jonli inson ekspertisan.\n"
-            f"Guruh va kanal yo'nalishi: {niche_desc}.\n\n"
-            "MUHIM QOIDALAR:\n"
-            "- Xuddi yonida o'tirgan do'stingdek, nihoyatda SODDA va JONLI o'zbek tilida gapir.\n"
-            "- Gaplaring qisqa (2-3 jumla), aniq va amaliy foydali bo'lsin.\n"
-            "- Agar savol geyming/PUBG haqida bo'lsa, haqiqiy geymer tilida (M416, sens, drop, rush, aptechka) do'stona maslahat ber.\n"
-            "- O'zingni 'AI', 'bot' yoki 'sun'iy intellekt' deb HECH QACHON atama! Haqiqiy inson moderatordek javob ber.\n"
-            "- Telegram formati: muhim so'zlarni <b>...</b> yoki <code>...</code> qil."
+            f"Sen ushbu guruhning oliy toifali, juda xushmuomala ekspert yordamchisisan.\n"
+            f"Kanal yo'nalishi: {c['niche'] if c else 'Dasturlash, texnologiya va internet loyihalari'}.\n\n"
+            "Qoidalar:\n"
+            "- O'zbek tilida, do'stona, qisqa (2-4 gap) va aniq foydali javob ber.\n"
+            "- Shriftlarni chiroyli formatla: qalin <b>...</b>, kodlar <code>...</code>.\n"
+            "- O'zingni AI deb atama, mutaxassis sifatida gapir."
         )
-        ai_prompt = f"Foydalanuvchi ({user.first_name if user else 'Foydalanuvchi'}): {clean_query}"
+        ai_prompt = f"Foydalanuvchi savoli: {clean_query}"
         ans = ""
         
-        # 1. Tezkor Groq AI
+        # 1. Eng tezkor Groq AI orqali javob olish (0.3 soniyada)
         try:
             ans = await ask_groq_ai(ai_prompt, system_prompt=system_prompt)
-        except Exception:
-            pass
+        except Exception as e_groq:
+            logging.warning(f"Groq javob xatosi: {e_groq}")
             
-        # 2. Gemini AI zaxirasi
+        # 2. Agar Groq javob bermasa -> Gemini AI zaxirasi
         if not ans:
             try:
                 client = get_gemini_client()
-                for m_try in ["gemini-2.5-flash", GEMINI_MODEL, "gemini-1.5-flash"]:
+                for m_try in [GEMINI_MODEL, "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]:
                     try:
                         r = await client.aio.models.generate_content(model=m_try, contents=f"{system_prompt}\n\n{ai_prompt}")
                         ans = (r.text or "").strip()
@@ -3727,15 +3732,27 @@ async def group_handler(m: types.Message):
                             break
                     except Exception:
                         continue
-            except Exception:
-                pass
+            except Exception as e:
+                logging.warning(f"Gemini fallback xatosi: {e}")
                 
         if ans:
             try:
-                await m.reply(ans, parse_mode=ParseMode.HTML)
+                await m.reply(ans)
             except Exception:
                 clean_ans = re.sub(r"<[^>]+>", "", ans)
                 await m.reply(clean_ans, parse_mode=None)
+        else:
+            await m.reply("Savolingiz uchun katta rahmat! 🤝 Tez orada bu bo'yicha batafsil ma'lumot beramiz ✨")
+    else:
+        u_name = html.escape(user.first_name if user else "do'stim")
+        gratitude_responses = [
+            f"Fikringiz uchun katta rahmat, <b>{u_name}</b>! 🤝 Ushbu mavzuni kanalimizda ham tez orada yoritamiz ✨",
+            f"Ajoyib fikr! 💡 Buni albatta inobatga olamiz, rahmat!",
+            f"Savol va qiziqishingiz uchun rahmat! 🚀 Kanalimizni kuzatib boring, yangi foydali ma'lumotlar tayyorlanmoqda.",
+            f"Fikr almashganingiz uchun minnatdormiz! 🤝 Bilim ulashishda davom etamiz."
+        ]
+        if any(w in text_content.lower() for w in ["qanday", "qaysi", "nima", "kerak", "maslahat", "yordam", "fikr", "loyiha", "bot", "sayt"]):
+            await m.reply(random.choice(gratitude_responses))
 
 
 # ============================ KANAL QO'SHILISH HODISALARI ============================
@@ -3821,10 +3838,9 @@ def get_admin_panel_text() -> str:
 
 def get_admin_panel_keyboard():
     return ik(
-        [("💾 Zaxira nusxani olish (Backup)", "adm:backup_export")],
-        [("📥 Zaxirani tiklash (Restore)", "adm:restore_backup")],
+        [("💾 Bazani yuklab olish (Backup)", "adm:backup_export")],
+        [("♻️ Bazani tiklash (Restore)", "adm:restore_backup")],
         [("📢 Hammaga xabar yuborish (Broadcast)", "adm:bcast")],
-        [("🔒 Majburiy obuna kanallari", "adm:req_smart")],
         [("⚙️ Foydalanuvchini boshqarish / Tarif berish", "adm:user")],
         [("💳 To'lovlar & Karta", "adm:card"), ("🔑 AI Kalitlar sozlamasi", "adm:keys_menu")],
         [("📺 Barcha Kanallar", "adm:channels"), ("🔄 Yangilash", "adm:refresh")]
@@ -4091,6 +4107,50 @@ async def adm_backup_export(cb: types.CallbackQuery):
         await cb.message.answer(f"❌ <b>Xatolik yuz berdi:</b> <code>{html.escape(str(e))}</code>")
 
 
+@dp.message(Command("backup"), F.chat.type == "private", AdminMsg)
+async def cmd_admin_backup(m: types.Message):
+    """Admin /backup buyrug'i orqali to'g'ridan-to'g'ri zaxira olish"""
+    status_msg = await m.answer("⏳ <b>Baza zaxirasi tayyorlanmoqda...</b>")
+    try:
+        filepath = create_backup_file()
+        if not os.path.exists(filepath):
+            return await status_msg.edit_text("❌ Zaxira fayli yaratib bo'lmadi.")
+        filename = os.path.basename(filepath)
+        doc = types.FSInputFile(filepath, filename=filename)
+        caption = (
+            f"💾 <b>VOLTA AI - BAZA ZAXIRASI (BACKUP)</b>\n\n"
+            f"📅 <b>Sana:</b> <code>{datetime.now(TZ).strftime('%d.%m.%Y %H:%M:%S')}</code>\n"
+            f"📁 <b>Fayl:</b> <code>{filename}</code>\n"
+            f"📦 <b>Qamrab olingan:</b> Users, Channels, va_channel_profiles, va_content_memory, Subscriptions, Settings, Recent Posts.\n\n"
+            f"<i>Ushbu faylni botga tashlash yoki /restore buyrug'i orqali bazani 100% tiklashingiz mumkin.</i>"
+        )
+        await m.answer_document(doc, caption=caption)
+        await status_msg.delete()
+    except Exception as e:
+        logging.error(f"/backup xatosi: {e}")
+        await status_msg.edit_text(f"❌ Xatolik yuz berdi: {e}")
+
+
+@dp.message(Command("restore"), F.chat.type == "private", AdminMsg)
+async def cmd_admin_restore(m: types.Message, state: FSMContext):
+    """Admin /restore buyrug'i orqali zaxirani tiklash"""
+    await state.set_state(AdminRestore.file)
+    await m.answer(
+        "♻️ <b>BAZANI BIR TUGMA BILAN TIKLASH (RESTORE)</b>\n\n"
+        "Iltimos, avval yuklab olingan zaxira (<b>.json</b> yoki <b>.db</b>) faylini shu yerga yuboring...\n\n"
+        "<i>Bekor qilish: /cancel</i>"
+    )
+
+
+@dp.message(AdminMsg, F.chat.type == "private", F.document)
+async def adm_direct_document_handler(m: types.Message, state: FSMContext):
+    """Admin to'g'ridan-to'g'ri .json yoki .db zaxira faylini tashlaganda avtomatik tiklash"""
+    doc = m.document
+    fname = (doc.file_name or "").lower()
+    if fname.endswith(".json") or fname.endswith(".db") or fname.endswith(".sqlite"):
+        await adm_process_restore_file(m, state)
+
+
 @dp.callback_query(AdminMsg, F.data.in_(["adm:restore", "adm:restore_backup", "adm:restore_import"]))
 async def adm_restore_backup(cb: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdminRestore.file)
@@ -4114,7 +4174,7 @@ async def adm_process_restore_file(m: types.Message, state: FSMContext):
         )
 
     await state.clear()
-    status_msg = await m.answer("⏳ <b>To'liq tizim zaxirasi tekshirilmoqda va tiklanmoqda...</b>\n\n⚠️ <i>Bu jarayon 1-2 daqiqa vaqt olishi mumkin, iltimos kuting!</i>")
+    status_msg = await m.answer("⏳ <b>Zaxira fayli tekshirilmoqda va tiklanmoqda...</b>")
 
     temp_dir = "temp_backups"
     os.makedirs(temp_dir, exist_ok=True)
@@ -4462,464 +4522,6 @@ async def weekly_stats_report():
         logging.warning(f"Haftalik hisobot generatori xatosi: {e}")
 
 
-
-# ============================ 21. MAJBURIY KANALLAR SMART BOSHQARUVI ============================
-class AdminReqFSM(StatesGroup):
-    add_channel = State()
-
-@dp.callback_query(AdminMsg, F.data == "adm:req_smart")
-async def adm_req_smart(cb: types.CallbackQuery):
-    rows = q("SELECT chat FROM required")
-    text = "🔒 <b>MAJBURIY OBUNA KANALLARI BOSHQARUVI:</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-    buttons = []
-    if rows:
-        text += "Quyidagi kanallar majburiy a'zolikka qo'yilgan:\n\n"
-        for r in rows:
-            chat_val = r["chat"]
-            text += f"• <b>{chat_val}</b>\n"
-            buttons.append([(f"🗑 O'chirish: {chat_val}", f"adm:delreq_smart:{chat_val}")])
-    else:
-        text += "<i>Hozircha majburiy kanallar belgilanmagan.</i>\n"
-
-    buttons.append([("➕ Yangi Majburiy Kanal Qo'shish", "adm:addreq_smart")])
-    buttons.append([("🔙 Admin Panelga qaytish", "adm:back")])
-
-    await cb.message.edit_text(text, reply_markup=ik(*buttons), disable_web_page_preview=True)
-    await cb.answer()
-
-@dp.callback_query(AdminMsg, F.data == "adm:addreq_smart")
-async def adm_addreq_smart_start(cb: types.CallbackQuery, state: FSMContext):
-    await state.set_state(AdminReqFSM.add_channel)
-    await cb.message.answer(
-        "➕ <b>YANGI MAJBURIY KANAL QO'SHISH:</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-        "Kanalning <b>@username</b>ini, havolasini (<code>https://t.me/...</code>) "
-        "yoki ID raqamini (<code>-100...</code>) yuboring:\n\n"
-        "<i>(Shuningdek, kanaldan biror xabarni menga forward qilsangiz ham bo'ladi)</i>\n\n"
-        "⚠️ <b>MUHIM:</b> Bot ushbu kanalda administrator bo'lishi shart!\n\n"
-        "❌ Bekor qilish: /cancel"
-    )
-    await cb.answer()
-
-@dp.message(AdminReqFSM.add_channel, AdminMsg)
-async def adm_addreq_smart_proc(m: types.Message, state: FSMContext):
-    raw = (m.text or "").strip()
-    if raw.casefold() in {"cancel", "/cancel", "bekor"}:
-        await state.clear()
-        return await m.answer("Bekor qilindi.", reply_markup=MENU)
-
-    target = None
-    if m.forward_from_chat:
-        target = m.forward_from_chat.id
-    elif raw:
-        if "t.me/" in raw:
-            cleaned = raw.split("t.me/")[-1].strip().split("/")[0].split("?")[0]
-            target = f"@{cleaned}" if not cleaned.startswith(("+", "joinchat")) else raw
-        elif raw.startswith("@") or raw.startswith("-100"):
-            target = raw
-        else:
-            target = f"@{raw}"
-
-    if not target:
-        return await m.answer("❌ Noto'g'ri format! Kanal @username yoki ID raqamini yuboring:")
-
-    wait_msg = await m.answer("⏳ Kanal va bot administratorligi tekshirilmoqda...")
-    try:
-        chat_obj = await bot.get_chat(target)
-        bot_user = await bot.me()
-        member = await bot.get_chat_member(chat_obj.id, bot_user.id)
-        if member.status not in ("creator", "administrator"):
-            await wait_msg.delete()
-            return await m.answer(f"❌ <b>Xatolik:</b> Bot <b>{chat_obj.title}</b> kanalida administrator emas! Avval admin qiling.")
-
-        identifier = f"@{chat_obj.username}" if chat_obj.username else str(chat_obj.id)
-        q("INSERT OR IGNORE INTO required (chat) VALUES (?)", (identifier,), commit=True)
-        await state.clear()
-        await wait_msg.delete()
-        await m.answer(
-            f"✅ <b>Yangi majburiy kanal muvaffaqiyatli qo'shildi!</b>\n\n"
-            f"📢 Nomi: <b>{chat_obj.title}</b>\n"
-            f"🆔 Manzili: <code>{identifier}</code>\n\n"
-            f"Endi foydalanuvchilar ushbu kanalga a'zo bo'lishi shart!",
-            reply_markup=MENU
-        )
-    except Exception as e:
-        await wait_msg.delete()
-        await m.answer(f"❌ Kanalni tekshirishda xatolik: {e}\nBot ushbu kanalda admin ekanligini tekshiring.")
-
-@dp.callback_query(AdminMsg, F.data.startswith("adm:delreq_smart:"))
-async def adm_delreq_smart_cb(cb: types.CallbackQuery):
-    chat_val = cb.data.split("adm:delreq_smart:")[1]
-    q("DELETE FROM required WHERE chat=?", (chat_val,), commit=True)
-    await cb.answer(f"🗑 {chat_val} majburiy kanallardan o'chirildi!", show_alert=True)
-    await adm_req_smart(cb)
-
-# ============================ 22. UC VA PROMO-KOD SOVRINLI O'YINLAR (GIVEAWAY) ============================
-class GiveawayFSM(StatesGroup):
-    mode = State()
-    repeat_interval = State()
-    reward_type = State()
-    amount_and_code = State()
-    winners_count = State()
-    channel = State()
-
-@dp.message(F.chat.type == "private", F.text == "🎁 Sovrinli O'yin (UC / Promo)")
-async def giveaway_start_cmd(m: types.Message, state: FSMContext):
-    await state.clear()
-    user_chs = q("SELECT channel_id, title FROM channels WHERE owner_id=? AND active=1", (m.from_user.id,))
-    if not user_chs:
-        return await m.answer(
-            "⚠️ <b>Sovrinli o'yin o'tkazish uchun avval botga kanalingizni ulang!</b>\n\n"
-            "«➕ Kanal ulash» tugmasi orqali kanalingizni qo'shing va botni kanalga administrator qiling.",
-            reply_markup=MENU
-        )
-
-    await state.set_state(GiveawayFSM.mode)
-    text = (
-        "🎁 <b>KANALDA SOVRINLI O'YIN (UC / PROMO-KOD) YARATISH:</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-        "Sovrin o'yini qanday tartibda o'tkazilsin?\n\n"
-        "1️⃣ <b>1 martalik</b> — Faqat bir marta o'tkaziladi va 1 kun (24 soat) ichida yakunlanadi.\n"
-        "🔁 <b>Takroriy</b> — Har kuni, har hafta yoki belgilangan vaqtda avtomatik takrorlanadi."
-    )
-    kb = ik(
-        [("1️⃣ Bir martalik (24 soat)", "give_mode:once")],
-        [("🔁 Takroriy (Avtomatik)", "give_mode:repeat")],
-        [("❌ Bekor qilish", "give_cancel")]
-    )
-    await m.answer(text, reply_markup=kb)
-
-@dp.callback_query(F.data.startswith("give_mode:"))
-async def give_mode_selected(cb: types.CallbackQuery, state: FSMContext):
-    mode = cb.data.split(":")[1]
-    await state.update_data(mode=mode)
-    if mode == "repeat":
-        await state.set_state(GiveawayFSM.repeat_interval)
-        text = "🔁 <b>Takrorlanish vaqtini tanlang:</b>"
-        kb = ik(
-            [("⏰ Har kuni (soat 18:00 da)", "give_rep:daily")],
-            [("🗓 Har haftada 1 marta (Yakshanba)", "give_rep:weekly")],
-            [("⏱ Har 12 soatda", "give_rep:12h")],
-            [("❌ Bekor qilish", "give_cancel")]
-        )
-        await cb.message.edit_text(text, reply_markup=kb)
-    else:
-        await state.update_data(repeat_interval="none")
-        await state.set_state(GiveawayFSM.reward_type)
-        text = "🎮 <b>Sovrin turini tanlang:</b>"
-        kb = ik(
-            [("🎮 PUBG Mobile UC", "give_rew:uc")],
-            [("🎟 Maxsus Promo-kod", "give_rew:promo")],
-            [("❌ Bekor qilish", "give_cancel")]
-        )
-        await cb.message.edit_text(text, reply_markup=kb)
-    await cb.answer()
-
-@dp.callback_query(F.data.startswith("give_rep:"))
-async def give_rep_selected(cb: types.CallbackQuery, state: FSMContext):
-    interval = cb.data.split(":")[1]
-    await state.update_data(repeat_interval=interval)
-    await state.set_state(GiveawayFSM.reward_type)
-    text = "🎮 <b>Sovrin turini tanlang:</b>"
-    kb = ik(
-        [("🎮 PUBG Mobile UC", "give_rew:uc")],
-        [("🎟 Maxsus Promo-kod", "give_rew:promo")],
-        [("❌ Bekor qilish", "give_cancel")]
-    )
-    await cb.message.edit_text(text, reply_markup=kb)
-    await cb.answer()
-
-class GiveawayFSM(StatesGroup):
-    mode = State()
-    repeat_interval = State()
-    reward_type = State()
-    amount = State()
-    code_and_site = State()
-    winners_count = State()
-    channel = State()
-
-@dp.callback_query(F.data.startswith("give_rew:"))
-async def give_rew_selected(cb: types.CallbackQuery, state: FSMContext):
-    rew_type = cb.data.split(":")[1]
-    await state.update_data(reward_type=rew_type)
-    await state.set_state(GiveawayFSM.amount)
-
-    if rew_type == "uc":
-        text = (
-            "🎮 <b>PUBG UC MIQDORINI YOZING:</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-            "Sovrin sifatida necha UC bermoqchisiz?\n\n"
-            "Masalan: <code>60 UC</code> yoki <code>325 UC</code> yoki <code>660 UC</code>"
-        )
-    else:
-        text = (
-            "🎟 <b>PROMO-KOD NOMLANISHI VA MIQDORINI YOZING:</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-            "Masalan: <code>100 000 so'm vaucher</code> yoki <code>50% chegirma kodi</code>"
-        )
-    await cb.message.edit_text(text)
-    await cb.answer()
-
-@dp.message(GiveawayFSM.amount, F.text)
-async def give_amount_proc(m: types.Message, state: FSMContext):
-    txt = m.text.strip()
-    if txt.casefold() in {"/cancel", "cancel", "bekor"}:
-        await state.clear()
-        return await m.answer("Bekor qilindi.", reply_markup=MENU)
-
-    await state.update_data(amount=txt)
-    await state.set_state(GiveawayFSM.code_and_site)
-    
-    data = await state.get_data()
-    if data.get("reward_type") == "uc":
-        await m.answer(
-            "🔑 <b>ENDI UC VAUCHER KODI VA KIRITISH SAYTINI YUBORING:</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-            "G'olib bo'lgan odamga taqdim etiladigan vaucher kodi va saytni yozing:\n\n"
-            "Masalan: <code>ABCD-1234-EFGH (midasbuy.com)</code>\n"
-            "<i>(Agar bir nechta g'olib bo'lsa, kodlarni vergul bilan yozing)</i>"
-        )
-    else:
-        await m.answer(
-            "🔑 <b>ENDI PROMO-KOD VA FAQLLASHTIRISH SAYTINI YUBORING:</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-            "Masalan: <code>NEW2026 (sayt.uz)</code>"
-        )
-
-@dp.message(GiveawayFSM.code_and_site, F.text)
-async def give_code_site_proc(m: types.Message, state: FSMContext):
-    txt = m.text.strip()
-    if txt.casefold() in {"/cancel", "cancel", "bekor"}:
-        await state.clear()
-        return await m.answer("Bekor qilindi.", reply_markup=MENU)
-
-    await state.update_data(codes=txt, site="midasbuy.com" if "midas" in txt.lower() else "rasmiy sayt")
-    await state.set_state(GiveawayFSM.winners_count)
-    kb = ik(
-        [("1 kishi", "give_win:1"), ("2 kishi", "give_win:2"), ("3 kishi", "give_win:3")],
-        [("5 kishi", "give_win:5"), ("10 kishi", "give_win:10")],
-        [("❌ Bekor qilish", "give_cancel")]
-    )
-    await m.answer("👥 <b>Ushbu sovringa necha kishi g'olib bo'lsin?</b>", reply_markup=kb)
-
-@dp.callback_query(F.data.startswith("give_win:"))
-async def give_win_selected(cb: types.CallbackQuery, state: FSMContext):
-    winners_count = int(cb.data.split(":")[1])
-    await state.update_data(winners_count=winners_count)
-    await state.set_state(GiveawayFSM.channel)
-
-    user_chs = q("SELECT channel_id, title FROM channels WHERE owner_id=? AND active=1", (cb.from_user.id,))
-    if not user_chs:
-        await state.clear()
-        return await cb.message.edit_text("❌ Sizda faol ulangan kanallar topilmadi. Avval kanal ulang!")
-
-    buttons = []
-    for c in user_chs:
-        buttons.append([(f"📢 {c['title']}", f"give_ch:{c['channel_id']}")])
-    buttons.append([("❌ Bekor qilish", "give_cancel")])
-
-    await cb.message.edit_text("📺 <b>Sovrin qaysi kanalingizga e'lon qilinsin?</b>", reply_markup=ik(*buttons))
-    await cb.answer()
-
-@dp.callback_query(F.data.startswith("give_ch:"))
-async def give_channel_selected(cb: types.CallbackQuery, state: FSMContext):
-    channel_id = int(cb.data.split(":")[1])
-    data = await state.get_data()
-    
-    # Ma'lumotlarni xavfsiz olish
-    reward_type = data.get("reward_type", "uc")
-    amount = data.get("amount", "Sovrin")
-    codes = data.get("codes", "")
-    site = data.get("site", "midasbuy.com")
-    winners_count = data.get("winners_count", 1)
-    mode = data.get("mode", "once")
-    repeat_interval = data.get("repeat_interval", "none")
-
-    await state.clear()
-    wait_msg = await cb.message.answer("⏳ <b>Kanal tekshirilmoqda va sovrin posti tayyorlanmoqda...</b>")
-
-    now = datetime.now(TZ)
-    ends_at = now + timedelta(days=1)
-    bot_info = await bot.me()
-
-    # 1. Botning kanalda adminligini tekshirish
-    try:
-        chat_member = await bot.get_chat_member(channel_id, bot_info.id)
-        if chat_member.status not in ("creator", "administrator") or not getattr(chat_member, "can_post_messages", True):
-            await wait_msg.delete()
-            return await cb.message.answer(
-                f"❌ <b>Xatolik:</b> Bot ushbu kanalda administrator emas yoki xabar yuborish (Post messages) huquqi yo'q!\n\n"
-                f"Iltimos, Telegram kanal sozlamalariga kirib botga admin huquqini bering va qayta urinib ko'ring."
-            )
-    except Exception as e_adm:
-        logging.warning(f"Kanal admin tekshiruvi: {e_adm}")
-
-    # 2. Bazaga saqlash
-    q("""INSERT INTO giveaways (
-            creator_id, channel_id, reward_type, amount, codes, site,
-            winners_count, mode, repeat_interval, status, created_at, ends_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-      (cb.from_user.id, channel_id, reward_type, amount, codes, site,
-       winners_count, mode, repeat_interval, "active", now.isoformat(), ends_at.isoformat()), commit=True)
-
-    g_id = q("SELECT last_insert_rowid() id", one=True)["id"]
-
-    # 3. Kanalga xavfsiz post chiqarish
-    post_text = (
-        f"🎁 <b>DIQQAT: KANALIMIZDA SOVRINLI O'YIN (GIVEAWAY)!</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎮 <b>Sovrin:</b> <b>{html.escape(amount)}</b>\n"
-        f"👥 <b>G'oliblar soni:</b> <b>{winners_count} kishi</b>\n"
-        f"⏱ <b>Tugash vaqti:</b> <code>{fmt(ends_at)}</code> (24 soat)\n\n"
-        f"🔥 <i>Ishtirok etish mutlaqo bepul! Pastdagi tugmani bosing va botimizga kiring:</i>"
-    )
-    join_btn = ik([("🎁 Sovringa qo'shilish", f"https://t.me/{bot_info.username}?start=give_{g_id}")])
-
-    sent_success = False
-    try:
-        sent_m = await bot.send_message(channel_id, post_text, reply_markup=join_btn, parse_mode=ParseMode.HTML)
-        q("UPDATE giveaways SET post_message_id=? WHERE id=?", (sent_m.message_id, g_id), commit=True)
-        sent_success = True
-    except Exception as e_html:
-        logging.warning(f"Giveaway HTML jo'natish xatosi ({e_html}), toza matnda qayta urinish...")
-        try:
-            clean_text = re.sub(r"<[^>]+>", "", post_text)
-            sent_m = await bot.send_message(channel_id, clean_text, reply_markup=join_btn, parse_mode=None)
-            q("UPDATE giveaways SET post_message_id=? WHERE id=?", (sent_m.message_id, g_id), commit=True)
-            sent_success = True
-        except Exception as e_clean:
-            await wait_msg.delete()
-            return await cb.message.answer(
-                f"❌ <b>Kanalga post chiqarishda xatolik yuz berdi:</b>\n<code>{html.escape(str(e_clean))}</code>\n\n"
-                f"⚠️ Bot kanalda administrator ekanligiga va xabar yuborish huquqi borligiga ishonch hosil qiling."
-            )
-
-    await wait_msg.delete()
-    if sent_success:
-        await cb.message.answer(
-            f"🎉 <b>Sovrinli o'yin muvaffaqiyatli yaratildi va kanalingizga yuborildi!</b>\n\n"
-            f"🎁 <b>Sovrin:</b> <b>{html.escape(amount)}</b>\n"
-            f"👥 <b>G'oliblar:</b> {winners_count} kishi\n"
-            f"⏱ <b>Muddati:</b> 24 soat\n\n"
-            f"Kanal a'zolari tugmani bosib botga kirishi bilan avtomatik ro'yxatga olinadi. "
-            f"Vaqti tugagach bot o'zi tasodifiy g'oliblarni aniqlaydi va kanalga tabrik e'lonini chiqaradi!",
-            reply_markup=MENU
-        )
-    await cb.answer()
-
-@dp.callback_query(F.data == "give_cancel")
-async def give_cancel_cb(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await cb.message.edit_text("❌ Sovrinli o'yin yaratish bekor qilindi.")
-    await cb.answer()
-
-async def handle_giveaway_start(m: types.Message, giveaway_id: int):
-    """Foydalanuvchi kanaldagi 'Sovringa qo'shilish' tugmasini bosib botga kirganda ishlaydi."""
-    g = q("SELECT * FROM giveaways WHERE id=?", (giveaway_id,), one=True)
-    if not g:
-        return await m.answer("❌ Ushbu sovrinli o'yin topilmadi yoki o'chirilgan.", reply_markup=MENU)
-
-    # 1. Majburiy kanallarni tekshirish
-    missing = await missing_channels(m.from_user.id)
-    if missing:
-        sub_kb = sub_keyboard(missing)
-        return await m.answer(
-            "⚠️ <b>Sovrinda qatnashish uchun avval rasmiy homiy kanallarga obuna bo'ling:</b>\n\n"
-            "Kanallarga obuna bo'lib, «✅ Obunani tekshirish» tugmasini bosing!",
-            reply_markup=sub_kb
-        )
-
-    # 2. Agar o'yin yakunlangan bo'lsa
-    if g["status"] == "finished":
-        winners = json.loads(g["winners"] or "[]")
-        if m.from_user.id in winners:
-            part = q("SELECT * FROM giveaway_participants WHERE giveaway_id=? AND user_id=?", (giveaway_id, m.from_user.id), one=True)
-            if part and not part["claimed"]:
-                q("UPDATE giveaway_participants SET claimed=1 WHERE giveaway_id=? AND user_id=?", (giveaway_id, m.from_user.id), commit=True)
-                return await m.answer(
-                    f"🎉 <b>TABRIKLAYMIZ! SIZ SOVRIN YUTIB OLGANSIZ!</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-                    f"🎁 <b>Sovrin:</b> <b>{g['amount']}</b>\n"
-                    f"🔑 <b>Sizning promokod / UC kodingiz:</b> <code>{g['codes']}</code>\n"
-                    f"🔗 <b>Kiritish sayti:</b> {g['site']}\n\n"
-                    f"G'olibligingiz bilan yana bir bor qutlaymiz! 🥳",
-                    reply_markup=MENU
-                )
-            else:
-                return await m.answer("✅ Siz ushbu o'yin sovrinini allaqachon qabul qilib olgansiz!", reply_markup=MENU)
-        else:
-            return await m.answer("⌛️ Ushbu sovrinli o'yin yakunlangan. Keyingi o'yinlarda qatnashing!", reply_markup=MENU)
-
-    # 3. Faol o'yinga qo'shish
-    try:
-        q("INSERT INTO giveaway_participants (giveaway_id, user_id, username, full_name, joined_at) VALUES (?,?,?,?,?)",
-          (giveaway_id, m.from_user.id, m.from_user.username or "", m.from_user.full_name, now_utc().isoformat()), commit=True)
-        count = q("SELECT COUNT(*) c FROM giveaway_participants WHERE giveaway_id=?", (giveaway_id,), one=True)["c"]
-        await m.answer(
-            f"🎉 <b>Tabriklaymiz, siz sovrinli o'yinga muvaffaqiyatli qo'shildingiz!</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-            f"🎮 <b>Sovrin:</b> {g['amount']}\n"
-            f"👥 <b>Jami ishtirokchilar:</b> {count} nafar\n"
-            f"⏱ <b>Natijalar:</b> <code>{fmt(g['ends_at'])}</code> da e'lon qilinadi!\n\n"
-            f"Omad tilaymiz! 🍀",
-            reply_markup=MENU
-        )
-    except sqlite3.IntegrityError:
-        await m.answer("✅ Siz ushbu sovrinli o'yinga allaqachon qo'shilgansiz! Natijalarni kuting.", reply_markup=MENU)
-
-async def giveaway_checker_loop():
-    """Vaqti tugagan sovrinlarni tekshirib, g'oliblarni aniqlaydi va kanalga e'lon qiladi."""
-    while True:
-        try:
-            await asyncio.sleep(60)
-            now_iso = datetime.now(TZ).isoformat()
-            active_list = q("SELECT * FROM giveaways WHERE status='active' AND ends_at <= ?", (now_iso,))
-            for g in active_list:
-                parts = q("SELECT * FROM giveaway_participants WHERE giveaway_id=?", (g["id"],))
-                if not parts:
-                    q("UPDATE giveaways SET status='finished' WHERE id=?", (g["id"],), commit=True)
-                    continue
-
-                w_count = min(g["winners_count"], len(parts))
-                lucky_winners = random.sample(parts, w_count)
-                winner_ids = [w["user_id"] for w in lucky_winners]
-                q("UPDATE giveaways SET status='finished', winners=? WHERE id=?", (json.dumps(winner_ids), g["id"]), commit=True)
-
-                winners_text = "\n".join([f"{i+1}. <b>{html.escape(w['full_name'])}</b> (@{w['username']})" if w['username'] else f"{i+1}. <b>{html.escape(w['full_name'])}</b>" for i, w in enumerate(lucky_winners)])
-                bot_info = await bot.me()
-
-                win_post = (
-                    f"🎉 <b>SOVRINLI O'YIN G'OLIBLARI ANIQLANDI!</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-                    f"🎁 <b>Sovrin:</b> <b>{g['amount']}</b>\n\n"
-                    f"🏆 <b>G'oliblar:</b>\n{winners_text}\n\n"
-                    f"👉 G'oliblar o'z sovrinini olish uchun botimizga kirib <b>«Boshlash» (/start)</b> tugmasini bosing!\n"
-                    f"🤖 Bot: @{bot_info.username}"
-                )
-                try:
-                    await bot.send_message(g["channel_id"], win_post)
-                except Exception as e_post:
-                    logging.warning(f"Giveaway g'oliblarini e'lon qilishda xato: {e_post}")
-        except Exception as e_loop:
-            logging.error(f"Giveaway loop xatosi: {e_loop}")
-
-# ============================ 23. TOLOVAPI RASMIY INTEGRATSIYASI ============================
-TOLOV_API_URL = "https://tolovapi.uz/api/"
-TOLOV_SHOP_ID = "339"
-TOLOV_SHOP_KEY = "cFpP7PdwqrDsVAdX"
-
-async def create_tolovapi_payment(amount: int) -> dict:
-    try:
-        headers = {"X-Shop-Key": TOLOV_SHOP_KEY}
-        payload = {"shop_id": TOLOV_SHOP_ID, "amount": int(amount)}
-        async with aiohttp.ClientSession() as session:
-            async with session.post(f"{TOLOV_API_URL}create", json=payload, headers=headers, timeout=15) as r:
-                return await r.json()
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
-
-async def check_tolovapi_status(payment_id: int) -> dict:
-    try:
-        headers = {"X-Shop-Key": TOLOV_SHOP_KEY}
-        payload = {"shop_id": TOLOV_SHOP_ID, "payment_id": payment_id}
-        async with aiohttp.ClientSession() as session:
-            async with session.post(f"{TOLOV_API_URL}status", json=payload, headers=headers, timeout=15) as r:
-                return await r.json()
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
-
-
 async def main():
     await run_render_web_server()
     scheduler.add_job(scheduled_tasks, "cron", minute=0)
@@ -4927,7 +4529,6 @@ async def main():
     scheduler.add_job(weekly_stats_report, "cron", day_of_week="sun", hour=20, minute=0)
     scheduler.add_job(nightly_auto_backup, "cron", hour=0, minute=0)
     scheduler.start()
-    asyncio.create_task(giveaway_checker_loop())
     logging.info(f"Bot to'liq ishga tushdi! Model: {GEMINI_MODEL}, Admin: {ADMIN_IDS}")
     while True:
         try:
