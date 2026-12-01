@@ -6,6 +6,7 @@ hamda to'liq Admin Zaxira (Backup & Restore) tizimi.
 import os
 import json
 import time
+import asyncio
 import logging
 import sqlite3
 from datetime import datetime
@@ -50,6 +51,26 @@ def q(sql: str, args: tuple = (), one: bool = False, commit: bool = False) -> An
             raise e
         except Exception as e:
             logger.error(f"Baza xatosi (q): {e} | SQL: {sql}")
+            raise e
+
+
+async def q_async(sql: str, args: tuple = (), one: bool = False, commit: bool = False) -> Any:
+    """Asinxron SQL so'rov yordamchisi: baza band bo'lsa event loopni bloklamasdan await asyncio.sleep qiladi."""
+    con = get_connection()
+    for attempt in range(4):
+        try:
+            cur = con.execute(sql, args)
+            if commit:
+                con.commit()
+            return cur.fetchone() if one else cur.fetchall()
+        except sqlite3.OperationalError as e:
+            if "locked" in str(e).lower() and attempt < 3:
+                await asyncio.sleep(0.08 * (attempt + 1))
+                continue
+            logger.error(f"Baza xatosi (q_async): {e} | SQL: {sql}")
+            raise e
+        except Exception as e:
+            logger.error(f"Baza xatosi (q_async): {e} | SQL: {sql}")
             raise e
 
 
@@ -369,8 +390,10 @@ def generate_full_backup_data() -> dict:
     }
     for t in tables:
         try:
-            if t in ("recent_posts", "chat_insights", "va_content_memory"):
-                rows = q(f"SELECT * FROM {t} ORDER BY rowid DESC LIMIT 300")
+            if t in ("recent_posts", "chat_insights"):
+                rows = q(f"SELECT * FROM {t} ORDER BY rowid DESC LIMIT 50")
+            elif t == "va_content_memory":
+                rows = q(f"SELECT * FROM {t} ORDER BY rowid DESC LIMIT 100")
             else:
                 rows = q(f"SELECT * FROM {t}")
             backup["tables"][t] = [dict(r) for r in rows]
@@ -385,6 +408,7 @@ def create_backup_file(filepath: Optional[str] = None) -> str:
     Barcha jadvallardan to'liq JSON zaxira faylini generatsiya qiladi.
     Render serveri qayta ishga tushganda ham saqlanishi uchun channels_backup.json ga ham yozadi.
     """
+    start_ts = time.perf_counter()
     data = generate_full_backup_data()
     if not filepath:
         date_str = datetime.now(TZ).strftime("%Y_%m_%d")
@@ -398,6 +422,9 @@ def create_backup_file(filepath: Optional[str] = None) -> str:
                 json.dump(data["tables"]["channels"], f_ch, ensure_ascii=False, indent=2)
     except Exception as e:
         logger.error(f"Zaxira faylini yozishda xatolik: {e}")
+    finally:
+        elapsed = time.perf_counter() - start_ts
+        logger.info(f"create_backup_file yakunlandi ({elapsed:.3f}s) -> {filepath}")
     return filepath
 
 
@@ -406,6 +433,7 @@ def restore_database_from_file(filepath: str) -> Tuple[bool, str]:
     Zaxira fayli (.json yoki .db) dan barcha ma'lumotlarni xavfsiz 100% qayta tiklaydi.
     Yangi va_channel_profiles va va_content_memory jadvallarini ham tiklaydi.
     """
+    start_ts = time.perf_counter()
     if not os.path.exists(filepath):
         return False, "❌ Zaxira fayli serverda topilmadi!"
 
@@ -643,6 +671,12 @@ def restore_database_from_file(filepath: str) -> Tuple[bool, str]:
             return False, f"SQLite (.db) faylini tiklashda xatolik: {e_sqlite}"
     else:
         return False, "❌ Noma'lum fayl turi! Faqat .json yoki .db zaxira fayllarini yuboring."
+
+    elapsed = time.perf_counter() - start_ts
+    logger.info(
+        f"restore_database_from_file yakunlandi ({elapsed:.3f}s) -> {filepath} "
+        f"(ch={ch_count}, u={u_count}, sub={sub_count}, st={st_count}, prof={prof_count}, mem={mem_count})"
+    )
 
     summary = (
         f"✅ <b>Baza 100% muvaffaqiyatli tiklandi!</b>\n\n"

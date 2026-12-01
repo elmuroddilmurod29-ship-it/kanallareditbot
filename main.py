@@ -367,6 +367,25 @@ def q(sql, args=(), one=False, commit=False):
             raise e
 
 
+async def q_async(sql, args=(), one=False, commit=False):
+    """Asinxron SQL so'rov yordamchisi: baza band bo'lsa event loopni bloklamasdan await asyncio.sleep qiladi."""
+    for attempt in range(4):
+        try:
+            cur = db.execute(sql, args)
+            if commit:
+                db.commit()
+            return cur.fetchone() if one else cur.fetchall()
+        except sqlite3.OperationalError as e:
+            if "locked" in str(e).lower() and attempt < 3:
+                await asyncio.sleep(0.08 * (attempt + 1))
+                continue
+            logging.error(f"Baza xatosi (q_async): {e} | SQL: {sql}")
+            raise e
+        except Exception as e:
+            logging.error(f"Baza xatosi (q_async): {e} | SQL: {sql}")
+            raise e
+
+
 def now_utc():
     return datetime.now(timezone.utc)
 
@@ -860,7 +879,12 @@ def generate_full_backup_data() -> dict:
     }
     for t in tables:
         try:
-            rows = q(f"SELECT * FROM {t}")
+            if t in ("recent_posts", "chat_insights"):
+                rows = q(f"SELECT * FROM {t} ORDER BY rowid DESC LIMIT 50")
+            elif t == "va_content_memory":
+                rows = q(f"SELECT * FROM {t} ORDER BY rowid DESC LIMIT 100")
+            else:
+                rows = q(f"SELECT * FROM {t}")
             backup["tables"][t] = [dict(r) for r in rows]
         except Exception as e_t:
             logging.warning(f"Backup olishda jadval ({t}) xatosi: {e_t}")
@@ -873,6 +897,7 @@ def create_backup_file() -> str:
     Barcha jadvallardan JSON zaxira faylini generatsiya qiladi.
     Fayl nomi sana bilan formatlanadi (masalan: backup_2026_11_10.json).
     """
+    start_ts = time.perf_counter()
     data = generate_full_backup_data()
     date_str = datetime.now(TZ).strftime("%Y_%m_%d")
     filepath = f"backup_{date_str}.json"
@@ -885,6 +910,9 @@ def create_backup_file() -> str:
                 json.dump(data["tables"]["channels"], f_ch, ensure_ascii=False, indent=2)
     except Exception as e:
         logging.error(f"Zaxira faylini yozishda xatolik: {e}")
+    finally:
+        elapsed = time.perf_counter() - start_ts
+        logging.info(f"create_backup_file yakunlandi ({elapsed:.3f}s) -> {filepath}")
     return filepath
 
 
@@ -894,8 +922,9 @@ def auto_backup_channels():
 
 def restore_database_from_file(filepath: str) -> tuple[bool, str]:
     """
-    Zaxira fayli (.json yoki .db) dan barcha ma'lumotlarni xavfsiz qayta tiklaydi.
+    Zaxira fayli (.json yoki .db) dan barcha ma'lumotlarni bitta tranzaksiya ichida xavfsiz qayta tiklaydi.
     """
+    start_ts = time.perf_counter()
     if not os.path.exists(filepath):
         return False, "Fayl topilmadi!"
 
@@ -915,155 +944,167 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
         # 1. Yangi to'liq zaxira formati (tables kaliti bilan)
         if isinstance(data, dict) and "tables" in data:
             tables = data.get("tables", {})
-            # Kanallar
-            for r in tables.get("channels", []):
-                try:
-                    q("""INSERT INTO channels (
-                            channel_id, owner_id, title, niche, audience, group_id, active,
-                            posts_sent, join_requests, joined, left_count, group_messages,
-                            warnings, bans, detailed_prompt, custom_hours, polls_sent,
-                            current_topic, arc_day, arc_total_days, last_cliffhanger, created_at
-                         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                         ON CONFLICT(channel_id) DO UPDATE SET
-                            owner_id=excluded.owner_id,
-                            title=excluded.title,
-                            niche=excluded.niche,
-                            audience=excluded.audience,
-                            group_id=excluded.group_id,
-                            active=excluded.active,
-                            detailed_prompt=excluded.detailed_prompt,
-                            custom_hours=excluded.custom_hours,
-                            current_topic=excluded.current_topic,
-                            arc_day=excluded.arc_day,
-                            arc_total_days=excluded.arc_total_days,
-                            last_cliffhanger=excluded.last_cliffhanger
-                    """, (
-                        r.get("channel_id"), r.get("owner_id"), r.get("title", ""), r.get("niche", ""),
-                        r.get("audience", ""), r.get("group_id"), r.get("active", 1),
-                        r.get("posts_sent", 0), r.get("join_requests", 0), r.get("joined", 0),
-                        r.get("left_count", 0), r.get("group_messages", 0), r.get("warnings", 0),
-                        r.get("bans", 0), r.get("detailed_prompt", ""), r.get("custom_hours", ""),
-                        r.get("polls_sent", 0), r.get("current_topic", ""), r.get("arc_day", 1),
-                        r.get("arc_total_days", 3), r.get("last_cliffhanger", ""), r.get("created_at", "")
-                    ), commit=True)
-                    ch_count += 1
-                except Exception as e_ch:
-                    logging.warning(f"Kanal tiklash xatosi: {e_ch}")
+            try:
+                # Kanallar
+                for r in tables.get("channels", []):
+                    try:
+                        q("""INSERT INTO channels (
+                                channel_id, owner_id, title, niche, audience, group_id, active,
+                                posts_sent, join_requests, joined, left_count, group_messages,
+                                warnings, bans, detailed_prompt, custom_hours, polls_sent,
+                                current_topic, arc_day, arc_total_days, last_cliffhanger, created_at
+                             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                             ON CONFLICT(channel_id) DO UPDATE SET
+                                owner_id=excluded.owner_id,
+                                title=excluded.title,
+                                niche=excluded.niche,
+                                audience=excluded.audience,
+                                group_id=excluded.group_id,
+                                active=excluded.active,
+                                detailed_prompt=excluded.detailed_prompt,
+                                custom_hours=excluded.custom_hours,
+                                current_topic=excluded.current_topic,
+                                arc_day=excluded.arc_day,
+                                arc_total_days=excluded.arc_total_days,
+                                last_cliffhanger=excluded.last_cliffhanger
+                        """, (
+                            r.get("channel_id"), r.get("owner_id"), r.get("title", ""), r.get("niche", ""),
+                            r.get("audience", ""), r.get("group_id"), r.get("active", 1),
+                            r.get("posts_sent", 0), r.get("join_requests", 0), r.get("joined", 0),
+                            r.get("left_count", 0), r.get("group_messages", 0), r.get("warnings", 0),
+                            r.get("bans", 0), r.get("detailed_prompt", ""), r.get("custom_hours", ""),
+                            r.get("polls_sent", 0), r.get("current_topic", ""), r.get("arc_day", 1),
+                            r.get("arc_total_days", 3), r.get("last_cliffhanger", ""), r.get("created_at", "")
+                        ), commit=False)
+                        ch_count += 1
+                    except Exception as e_ch:
+                        logging.warning(f"Kanal tiklash xatosi: {e_ch}")
 
-            # Foydalanuvchilar
-            for u in tables.get("users", []):
-                try:
-                    q("""INSERT INTO users (user_id, username, full_name, plan, expires_at, banned, joined_at)
-                         VALUES (?,?,?,?,?,?,?)
-                         ON CONFLICT(user_id) DO UPDATE SET
-                            username=excluded.username,
-                            full_name=excluded.full_name,
-                            plan=excluded.plan,
-                            expires_at=excluded.expires_at,
-                            banned=excluded.banned
-                    """, (
-                        u.get("user_id"), u.get("username"), u.get("full_name"),
-                        u.get("plan"), u.get("expires_at"), u.get("banned", 0), u.get("joined_at")
-                    ), commit=True)
-                    u_count += 1
-                except Exception as e_u:
-                    logging.warning(f"Foydalanuvchi tiklash xatosi: {e_u}")
+                # Foydalanuvchilar
+                for u in tables.get("users", []):
+                    try:
+                        q("""INSERT INTO users (user_id, username, full_name, plan, expires_at, banned, joined_at)
+                             VALUES (?,?,?,?,?,?,?)
+                             ON CONFLICT(user_id) DO UPDATE SET
+                                username=excluded.username,
+                                full_name=excluded.full_name,
+                                plan=excluded.plan,
+                                expires_at=excluded.expires_at,
+                                banned=excluded.banned
+                        """, (
+                            u.get("user_id"), u.get("username"), u.get("full_name"),
+                            u.get("plan"), u.get("expires_at"), u.get("banned", 0), u.get("joined_at")
+                        ), commit=False)
+                        u_count += 1
+                    except Exception as e_u:
+                        logging.warning(f"Foydalanuvchi tiklash xatosi: {e_u}")
 
-            # Obunalar
-            for s in tables.get("subscriptions", []):
-                try:
-                    q("""INSERT INTO subscriptions (user_id, plan_name, expires_at, daily_posts_count, last_post_date, created_at)
-                         VALUES (?,?,?,?,?,?)
-                         ON CONFLICT(user_id) DO UPDATE SET
-                            plan_name=excluded.plan_name,
-                            expires_at=excluded.expires_at,
-                            daily_posts_count=excluded.daily_posts_count,
-                            last_post_date=excluded.last_post_date
-                    """, (
-                        s.get("user_id"), s.get("plan_name", "start"), s.get("expires_at"),
-                        s.get("daily_posts_count", 0), s.get("last_post_date"), s.get("created_at")
-                    ), commit=False)
-                    sub_count += 1
-                except Exception as e_s:
-                    logging.warning(f"Obuna tiklash xatosi: {e_s}")
+                # Obunalar
+                for s in tables.get("subscriptions", []):
+                    try:
+                        q("""INSERT INTO subscriptions (user_id, plan_name, expires_at, daily_posts_count, last_post_date, created_at)
+                             VALUES (?,?,?,?,?,?)
+                             ON CONFLICT(user_id) DO UPDATE SET
+                                plan_name=excluded.plan_name,
+                                expires_at=excluded.expires_at,
+                                daily_posts_count=excluded.daily_posts_count,
+                                last_post_date=excluded.last_post_date
+                        """, (
+                            s.get("user_id"), s.get("plan_name", "start"), s.get("expires_at"),
+                            s.get("daily_posts_count", 0), s.get("last_post_date"), s.get("created_at")
+                        ), commit=False)
+                        sub_count += 1
+                    except Exception as e_s:
+                        logging.warning(f"Obuna tiklash xatosi: {e_s}")
 
-            # VOLTA AI Profillari
-            for prof in tables.get("va_channel_profiles", []):
-                try:
-                    q("""INSERT INTO va_channel_profiles (channel_id, strategy, style, audience, content_plan, created_at, updated_at)
-                         VALUES (?,?,?,?,?,?,?)
-                         ON CONFLICT(channel_id) DO UPDATE SET
-                            strategy=excluded.strategy, style=excluded.style, audience=excluded.audience,
-                            content_plan=excluded.content_plan, updated_at=excluded.updated_at
-                    """, (
-                        prof.get("channel_id"), prof.get("strategy", ""), prof.get("style", ""),
-                        prof.get("audience", ""), prof.get("content_plan", ""), prof.get("created_at", ""),
-                        prof.get("updated_at", "")
-                    ), commit=False)
-                except Exception:
-                    pass
+                # VOLTA AI Profillari
+                for prof in tables.get("va_channel_profiles", []):
+                    try:
+                        q("""INSERT INTO va_channel_profiles (channel_id, strategy, style, audience, content_plan, created_at, updated_at)
+                             VALUES (?,?,?,?,?,?,?)
+                             ON CONFLICT(channel_id) DO UPDATE SET
+                                strategy=excluded.strategy, style=excluded.style, audience=excluded.audience,
+                                content_plan=excluded.content_plan, updated_at=excluded.updated_at
+                        """, (
+                            prof.get("channel_id"), prof.get("strategy", ""), prof.get("style", ""),
+                            prof.get("audience", ""), prof.get("content_plan", ""), prof.get("created_at", ""),
+                            prof.get("updated_at", "")
+                        ), commit=False)
+                    except Exception:
+                        pass
 
-            # VOLTA AI Content Memory
-            for mem in tables.get("va_content_memory", []):
-                try:
-                    q("""INSERT INTO va_content_memory (channel_id, title, topic, content_type, created_at)
-                         VALUES (?,?,?,?,?)
-                    """, (
-                        mem.get("channel_id"), mem.get("title", ""), mem.get("topic", ""),
-                        mem.get("content_type", "post"), mem.get("created_at", "")
-                    ), commit=False)
-                except Exception:
-                    pass
+                # VOLTA AI Content Memory
+                for mem in tables.get("va_content_memory", []):
+                    try:
+                        q("""INSERT INTO va_content_memory (channel_id, title, topic, content_type, created_at)
+                             VALUES (?,?,?,?,?)
+                        """, (
+                            mem.get("channel_id"), mem.get("title", ""), mem.get("topic", ""),
+                            mem.get("content_type", "post"), mem.get("created_at", "")
+                        ), commit=False)
+                    except Exception:
+                        pass
 
-            # Sozlamalar
-            for st in tables.get("settings", []):
-                try:
-                    q("""INSERT INTO settings (key, value) VALUES (?,?)
-                         ON CONFLICT(key) DO UPDATE SET value=excluded.value
-                    """, (st.get("key"), st.get("value")), commit=True)
-                    st_count += 1
-                except Exception:
-                    pass
+                # Sozlamalar
+                for st in tables.get("settings", []):
+                    try:
+                        q("""INSERT INTO settings (key, value) VALUES (?,?)
+                             ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                        """, (st.get("key"), st.get("value")), commit=False)
+                        st_count += 1
+                    except Exception:
+                        pass
 
-            # Majburiy kanallar
-            for req in tables.get("required", []):
-                try:
-                    q("INSERT OR IGNORE INTO required (chat) VALUES (?)", (req.get("chat"),), commit=True)
-                except Exception:
-                    pass
+                # Majburiy kanallar
+                for req in tables.get("required", []):
+                    try:
+                        q("INSERT OR IGNORE INTO required (chat) VALUES (?)", (req.get("chat"),), commit=False)
+                    except Exception:
+                        pass
+
+                db.commit()
+            except Exception as e_tx:
+                db.rollback()
+                return False, f"JSON zaxirani tranzaksiyada saqlashda xatolik: {e_tx}"
 
         # 2. Qadimgi ro'yxat shaklidagi zaxira formati
         elif isinstance(data, list):
-            for r in data:
-                try:
-                    q("""INSERT INTO channels (
-                            channel_id, owner_id, title, niche, audience, group_id, active,
-                            posts_sent, join_requests, joined, left_count, group_messages,
-                            warnings, bans, detailed_prompt, custom_hours, polls_sent,
-                            current_topic, arc_day, arc_total_days, last_cliffhanger, created_at
-                         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                         ON CONFLICT(channel_id) DO UPDATE SET
-                            owner_id=excluded.owner_id, title=excluded.title, niche=excluded.niche,
-                            audience=excluded.audience, group_id=excluded.group_id, active=excluded.active,
-                            detailed_prompt=excluded.detailed_prompt, custom_hours=excluded.custom_hours,
-                            current_topic=excluded.current_topic, arc_day=excluded.arc_day,
-                            arc_total_days=excluded.arc_total_days, last_cliffhanger=excluded.last_cliffhanger
-                    """, (
-                        r.get("channel_id"), r.get("owner_id"), r.get("title", ""), r.get("niche", ""),
-                        r.get("audience", ""), r.get("group_id"), r.get("active", 1),
-                        r.get("posts_sent", 0), r.get("join_requests", 0), r.get("joined", 0),
-                        r.get("left_count", 0), r.get("group_messages", 0), r.get("warnings", 0),
-                        r.get("bans", 0), r.get("detailed_prompt", ""), r.get("custom_hours", ""),
-                        r.get("polls_sent", 0), r.get("current_topic", ""), r.get("arc_day", 1),
-                        r.get("arc_total_days", 3), r.get("last_cliffhanger", ""), r.get("created_at", "")
-                    ), commit=True)
-                    ch_count += 1
-                except Exception as e_old_ch:
-                    logging.warning(f"Kanal tiklash xatosi: {e_old_ch}")
+            try:
+                for r in data:
+                    try:
+                        q("""INSERT INTO channels (
+                                channel_id, owner_id, title, niche, audience, group_id, active,
+                                posts_sent, join_requests, joined, left_count, group_messages,
+                                warnings, bans, detailed_prompt, custom_hours, polls_sent,
+                                current_topic, arc_day, arc_total_days, last_cliffhanger, created_at
+                             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                             ON CONFLICT(channel_id) DO UPDATE SET
+                                owner_id=excluded.owner_id, title=excluded.title, niche=excluded.niche,
+                                audience=excluded.audience, group_id=excluded.group_id, active=excluded.active,
+                                detailed_prompt=excluded.detailed_prompt, custom_hours=excluded.custom_hours,
+                                current_topic=excluded.current_topic, arc_day=excluded.arc_day,
+                                arc_total_days=excluded.arc_total_days, last_cliffhanger=excluded.last_cliffhanger
+                        """, (
+                            r.get("channel_id"), r.get("owner_id"), r.get("title", ""), r.get("niche", ""),
+                            r.get("audience", ""), r.get("group_id"), r.get("active", 1),
+                            r.get("posts_sent", 0), r.get("join_requests", 0), r.get("joined", 0),
+                            r.get("left_count", 0), r.get("group_messages", 0), r.get("warnings", 0),
+                            r.get("bans", 0), r.get("detailed_prompt", ""), r.get("custom_hours", ""),
+                            r.get("polls_sent", 0), r.get("current_topic", ""), r.get("arc_day", 1),
+                            r.get("arc_total_days", 3), r.get("last_cliffhanger", ""), r.get("created_at", "")
+                        ), commit=False)
+                        ch_count += 1
+                    except Exception as e_old_ch:
+                        logging.warning(f"Kanal tiklash xatosi: {e_old_ch}")
+                db.commit()
+            except Exception as e_tx_list:
+                db.rollback()
+                return False, f"Ro'yxat zaxirani saqlashda xatolik: {e_tx_list}"
         else:
             return False, "Fayl ichidagi ma'lumotlar strukturasi mos emas!"
 
     elif lower_path.endswith(".db") or lower_path.endswith(".sqlite"):
+        temp_con = None
         try:
             temp_con = sqlite3.connect(filepath)
             temp_con.row_factory = sqlite3.Row
@@ -1093,7 +1134,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                         d.get("bans", 0), d.get("detailed_prompt", ""), d.get("custom_hours", ""),
                         d.get("polls_sent", 0), d.get("current_topic", ""), d.get("arc_day", 1),
                         d.get("arc_total_days", 3), d.get("last_cliffhanger", ""), d.get("created_at", "")
-                    ), commit=True)
+                    ), commit=False)
                     ch_count += 1
             except Exception as e_db_ch:
                 logging.warning(f"SQLite kanallarni tiklash xatosi: {e_db_ch}")
@@ -1110,7 +1151,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                     """, (
                         u.get("user_id"), u.get("username"), u.get("full_name"),
                         u.get("plan"), u.get("expires_at"), u.get("banned", 0), u.get("joined_at")
-                    ), commit=True)
+                    ), commit=False)
                     u_count += 1
             except Exception:
                 pass
@@ -1127,7 +1168,7 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                     """, (
                         s.get("user_id"), s.get("plan_name", "start"), s.get("expires_at"),
                         s.get("daily_posts_count", 0), s.get("last_post_date"), s.get("created_at")
-                    ), commit=True)
+                    ), commit=False)
                     sub_count += 1
             except Exception:
                 pass
@@ -1138,16 +1179,29 @@ def restore_database_from_file(filepath: str) -> tuple[bool, str]:
                     st = dict(r)
                     q("""INSERT INTO settings (key, value) VALUES (?,?)
                          ON CONFLICT(key) DO UPDATE SET value=excluded.value
-                    """, (st.get("key"), st.get("value")), commit=True)
+                    """, (st.get("key"), st.get("value")), commit=False)
                     st_count += 1
             except Exception:
                 pass
 
-            temp_con.close()
+            db.commit()
         except Exception as e_sqlite:
+            db.rollback()
             return False, f"SQLite (.db) faylini tiklashda xatolik: {e_sqlite}"
+        finally:
+            if temp_con is not None:
+                try:
+                    temp_con.close()
+                except Exception:
+                    pass
     else:
         return False, "Noma'lum fayl turi! Faqat .json yoki .db zaxira fayllarini yuboring."
+
+    elapsed = time.perf_counter() - start_ts
+    logging.info(
+        f"restore_database_from_file yakunlandi ({elapsed:.3f}s) -> {filepath} "
+        f"(ch={ch_count}, u={u_count}, sub={sub_count}, st={st_count})"
+    )
 
     summary = (
         f"• Ulangan kanallar: <b>{ch_count} ta</b>\n"
@@ -1249,42 +1303,51 @@ def restore_user_backup(uid: int, json_data: dict) -> tuple[bool, str]:
     plan_info = sub["plan_info"]
     max_channels = plan_info.get("channels", 1)
 
+    start_ts = time.perf_counter()
     restored_count = 0
-    for ch in channels:
-        cid = ch.get("channel_id")
-        if not cid:
-            continue
-            
-        # Agar kanal bazada boshqa odam nomida bo'lsa (o'g'irlashdan qat'iy himoya)
-        existing = q("SELECT owner_id FROM channels WHERE channel_id=?", (cid,), one=True)
-        if existing and existing["owner_id"] != uid and not is_admin(uid):
-            continue
-            
-        q("""INSERT INTO channels (
-                channel_id, owner_id, title, niche, audience, group_id, active,
-                detailed_prompt, custom_hours, current_topic, arc_day, arc_total_days, last_cliffhanger, created_at
-             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(channel_id) DO UPDATE SET
-                owner_id=excluded.owner_id,
-                title=excluded.title,
-                niche=excluded.niche,
-                audience=excluded.audience,
-                group_id=excluded.group_id,
-                active=excluded.active,
-                detailed_prompt=excluded.detailed_prompt,
-                custom_hours=excluded.custom_hours,
-                current_topic=excluded.current_topic,
-                arc_day=excluded.arc_day,
-                arc_total_days=excluded.arc_total_days,
-                last_cliffhanger=excluded.last_cliffhanger""",
-          (
-              cid, uid, ch.get("title", "Kanal"), ch.get("niche", "Umumiy"), ch.get("audience", "Barcha"),
-              ch.get("group_id"), ch.get("active", 1), ch.get("detailed_prompt", ""), ch.get("custom_hours", ""),
-              ch.get("current_topic", ""), ch.get("arc_day", 1), ch.get("arc_total_days", 3), ch.get("last_cliffhanger", ""),
-              now_utc().isoformat()
-          ), commit=True)
-        restored_count += 1
-        
+    try:
+        for ch in channels:
+            cid = ch.get("channel_id")
+            if not cid:
+                continue
+                
+            # Agar kanal bazada boshqa odam nomida bo'lsa (o'g'irlashdan qat'iy himoya)
+            existing = q("SELECT owner_id FROM channels WHERE channel_id=?", (cid,), one=True)
+            if existing and existing["owner_id"] != uid and not is_admin(uid):
+                continue
+                
+            q("""INSERT INTO channels (
+                    channel_id, owner_id, title, niche, audience, group_id, active,
+                    detailed_prompt, custom_hours, current_topic, arc_day, arc_total_days, last_cliffhanger, created_at
+                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(channel_id) DO UPDATE SET
+                    owner_id=excluded.owner_id,
+                    title=excluded.title,
+                    niche=excluded.niche,
+                    audience=excluded.audience,
+                    group_id=excluded.group_id,
+                    active=excluded.active,
+                    detailed_prompt=excluded.detailed_prompt,
+                    custom_hours=excluded.custom_hours,
+                    current_topic=excluded.current_topic,
+                    arc_day=excluded.arc_day,
+                    arc_total_days=excluded.arc_total_days,
+                    last_cliffhanger=excluded.last_cliffhanger""",
+              (
+                  cid, uid, ch.get("title", "Kanal"), ch.get("niche", "Umumiy"), ch.get("audience", "Barcha"),
+                  ch.get("group_id"), ch.get("active", 1), ch.get("detailed_prompt", ""), ch.get("custom_hours", ""),
+                  ch.get("current_topic", ""), ch.get("arc_day", 1), ch.get("arc_total_days", 3), ch.get("last_cliffhanger", ""),
+                  now_utc().isoformat()
+              ), commit=False)
+            restored_count += 1
+
+        db.commit()
+    except Exception as e_user_tx:
+        db.rollback()
+        return False, f"❌ Shaxsiy zaxirani tiklashda xatolik: {e_user_tx}"
+
+    elapsed = time.perf_counter() - start_ts
+    logging.info(f"restore_user_backup yakunlandi ({elapsed:.3f}s) -> uid={uid}, count={restored_count}")
     auto_backup_channels()
     return True, f"✅ <b>Shaxsiy zaxirangiz muvaffaqiyatli tiklandi!</b>\n\nTiklandi: <b>{restored_count} ta</b> kanal va ularning barcha shaxsiy sozlamalari."
 
@@ -4178,7 +4241,8 @@ async def adm_process_restore_file(m: types.Message, state: FSMContext):
 
     temp_dir = "temp_backups"
     os.makedirs(temp_dir, exist_ok=True)
-    temp_path = os.path.join(temp_dir, f"restore_{int(time.time())}_{doc.file_name}")
+    safe_name = os.path.basename(doc.file_name or "restore.json")
+    temp_path = os.path.join(temp_dir, f"restore_{int(time.time())}_{safe_name}")
 
     try:
         file_info = await bot.get_file(doc.file_id)
