@@ -8,5 +8,6 @@ __pycache__/
 *.pyc
 .vscode/
 temp_backups/
+_backup/
 *.log
 scratch/
