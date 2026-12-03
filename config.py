@@ -213,6 +213,258 @@ def fmt(num: Any) -> str:
         return str(num)
 
 
+# ==================== PROFESSIONAL CONTENT SYSTEM ====================
+
+# Hook Templates - 8 ta tur, har biri maxsus psixologik trigger
+HOOK_TEMPLATES = {
+    "curiosity": "🤫 {niche} sohasida 99% odam bilmaydigan sir...",
+    "shock": "😱 {muddat} da {natija} ga erishdim - yo'l haritasi:",
+    "promise": "✅ {muddat} ichida {maqsad} ga erishish formulasi:",
+    "authority": "🎓 {yil} yillik {niche} eksperti eng katta {xato} ni ochib beradi:",
+    "contrarian": "🛑 Hammasi '{odatiy}' deb aytsa-da, haqiqat shu:",
+    "listicle": "📋 {niche} da eng katta {son} ta xato (№{critical_num} eng xavfli):",
+    "story": "📖 {yil} yilda men {muammo} ga duch keldim. Qanday yechdim:",
+    "data": "📊 {yil} yil {platforma} ma'lumotlari: {niche} da nima o'zgardi?",
+}
+
+# Hook parametrlari (niche ga mos keladi)
+HOOK_PARAMS = {
+    "it": {
+        "muddat": ["7 kun", "30 kun", "3 oy"],
+        "natija": ["Senior darajaga", "$3000+ oylik", "Top kompaniyaga kirish"],
+        "maqsad": ["Python o'rganish", "Portfolio yaratish", "Birinchi ishni topish"],
+        "xato": ["Junior xatolari", "Kod sifati", "Interviewda tushish"],
+        "odatiy": ["Kop kod yozish kerak", "Universitet zarur", "Qiyin"],
+        "son": ["5", "7", "3"],
+        "critical_num": ["3", "1", "5"],
+        "muammo": ["Ishsizlik", "Burnout", "Loyiha bekorligi"],
+        "platforma": ["GitHub", "StackOverflow", "LinkedIn"],
+    },
+    "crypto": {
+        "muddat": ["3 oy", "6 oy", "1 yil"],
+        "natija": ["Depozit 10x", "Barqaror foyda", "Riskni 0 ga yetkazish"],
+        "maqsad": ["Treyding o'rganish", "Risk menejmenti", "Strategiya yaratish"],
+        "xato": ["FOMO", "Stop-loss yo'qligi", "Levirajdan foydalanish"],
+        "odatiy": ["Kundalik treyd kerak", "Katta depozit kerak", "Sloyka ishlaydi"],
+        "son": ["5", "7", "3"],
+        "critical_num": ["1", "3", "5"],
+        "muammo": ["Depozit yo'qolishi", "Emotsional treyd", "Margin call"],
+        "platforma": ["Binance", "Bybit", "TradingView"],
+    },
+    "business": {
+        "muddat": ["30 kun", "90 kun", "6 oy"],
+        "natija": ["$1000+ oylik", "Avtomatik biznes", "Mijoz oqimi"],
+        "maqsad": ["Startap boshlash", "Mijoz topish", "Mahsulot yaratish"],
+        "xato": ["Tayyor mahsulot kutish", "Marketingga pul sarflash", "Yana o'rganish"],
+        "odatiy": ["Katta kapital kerak", "Talab borligini bilmasdan boshlash", "Yolg'iz ishlash"],
+        "son": ["5", "7", "3"],
+        "critical_num": ["1", "3", "5"],
+        "muammo": ["Hech kim sotib olmadi", "Mahsulot kerak emas", "Pul tugadi"],
+        "platforma": ["Telegram", "Instagram", "LinkedIn"],
+    },
+    "gaming": {
+        "muddat": ["7 kun", "30 kun", "1 oy"],
+        "natija": ["6+ K/D", "Conqueror rank", "Pro o'ynash"],
+        "maqsad": ["Giroskop o'rganish", "Spray control", "Game sense"],
+        "xato": ["Giroskop o'chirilgan", "Yuqori sens", "Cover yo'qligi"],
+        "odatiy": ["Geymer tug'ilishi kerak", "Qimmat telefon kerak", "Kuniga 10 soat"],
+        "son": ["5", "7", "3"],
+        "critical_num": ["1", "2", "5"],
+        "muammo": ["Tez o'lim", "Rank tushishi", "Tim topolmaslik"],
+        "platforma": ["PUBG Mobile", "YouTube", "Discord"],
+    },
+    "education": {
+        "muddat": ["21 kun", "3 oy", "6 oy"],
+        "natija": ["C1 daraja", "IELTS 7.5+", "Yangi kasb"],
+        "maqsad": ["Til o'rganish", "Effektiv o'qish", "Xotira kuchaytirish"],
+        "xato": ["Faqat o'qib yuborish", "Tizimsiz o'rganish", "Motivatsiya yo'qligi"],
+        "odatiy": ["Yoshda o'rganish kerak", "Qimmat kurs kerak", "Uzoq vaqt ketadi"],
+        "son": ["5", "7", "3"],
+        "critical_num": ["1", "3", "5"],
+        "muammo": ["Unutish", "Kechikish", "Natija yo'qligi"],
+        "platforma": ["Anki", "Notion", "YouTube"],
+    },
+    "universal": {
+        "muddat": ["30 kun", "3 oy", "6 oy"],
+        "natija": ["Natijaga erishish", "O'zgarish", "Muvaffaqiyat"],
+        "maqsad": ["Maqsadga erishish", "O'zini yaxshilash", "Reja bajarish"],
+        "xato": ["Tizimsizlik", "Kechikish", "Noto'g'ri yo'l"],
+        "odatiy": ["Qiyin", "Uzoq", "Imkonsiz"],
+        "son": ["5", "7", "3"],
+        "critical_num": ["1", "3", "5"],
+        "muammo": ["Muvaffaqiyatsizlik", "Motivatsiya yo'qligi", "Vaqt yetishmasligi"],
+        "platforma": ["Telegram", "YouTube", "Kitoblar"],
+    },
+}
+
+# CTA Templates - har post oxirida majburiy
+CTA_TEMPLATES = {
+    "engagement": "👇 Siz qanday? {savol} — jaqsi javobga ❤️ bosaman!",
+    "save": "💾 Ushbu postni saqlab qo'ying — kechroq {sabab} uchun kerak bo'ladi!",
+    "poll": "📊 Pastdagi so'rovnomada ishtirok eting — ertaga natija + tahlil!",
+    "series": "🔔 Keyingi postda {keyingi_mavzu} ni ko'rsatyam — obuna bo'lib kuting!",
+    "channel": "📢 Kanalga obuna bo'ling — {keyingi_mavzu} haqida yozaman!",
+    "action": "🚀 Hozir {harakat} qiling va natijani kommente yozing!",
+}
+
+# CTA parametrlari
+CTA_PARAMS = {
+    "it": {
+        "savol": ["Qaysi til/texnologiya?", "Eng qiyin nima edi?", "Portfolio bormi?"],
+        "sabab": ["Interviewga tayyorgarlik", "Loyiha boshlash", "Kod namunasi kerak bo'lganda"],
+        "keyingi_mavzu": ["Django/FastAPI", "Docker/K8s", "System Design"],
+        "harakat": ["GitHub repo oching", "Bir funksiya yozing", "Test yozing"],
+    },
+    "crypto": {
+        "savol": ["Qaysi koin/strategiya?", "Stop-loss qo'yasizmi?", "Risk % necha?"],
+        "sabab": ["Keyingi treyd uchun", "Journal yozish", "Tahlil qilish"],
+        "keyingi_mavzu": ["Smart Money", "Funding rate", "Liquidation map"],
+        "harakat": ["TradingView oching", "Stop-loss qo'ying", "Risk hisoblab ko'ring"],
+    },
+    "business": {
+        "savol": ["Qaysi niche?", "Birinchi mijoz kim?", "MVP tayyormi?"],
+        "sabab": ["Startap rejasini yozish", "Mijoz profilini tuzish", "Lansiring uchun"],
+        "keyingi_mavzu": ["Sales funnel", "Email marketing", "Avtomatlashtirish"],
+        "harakat": ["Landing page yarating", "10 ta mijozga yozing", "Offer tuzing"],
+    },
+    "gaming": {
+        "savol": ["Qaysi senzitivlik?", "Solo mi squadmi?", "K/D necha?"],
+        "sabab": ["Keyingi o'yin uchun", "Sozlamalarni saqlash", "Timga ulashish"],
+        "keyingi_mavzu": ["Nade/Lineup", "Rotation", "Clutch psychology"],
+        "harakat": ["Giroskop sozlang", "Training o'ynaying", "Demo ko'ring"],
+    },
+    "education": {
+        "savol": ["Qaysi usul?", "Kuniga necha soat?", "Natija bormi?"],
+        "sabab": ["Darslik tuzish", "Takrorlash uchun", "Imtihonga tayyorgarlik"],
+        "keyingi_mavzu": ["Spaced Repetition", "Active Recall", "Feynman usuli"],
+        "harakat": ["Anki kartochka yarating", "10 daqiqa o'qing", "Yozib ko'ring"],
+    },
+    "universal": {
+        "savol": ["Qaysi yo'l?", "Natija qanday?", "Qiyinmi?"],
+        "sabab": ["Kelajakda kerak bo'ladi", "Esda qolishi uchun", "Do'stlarga"],
+        "keyingi_mavzu": ["Keyingi mavzu", "Davom etadi", "Yangi seriya"],
+        "harakat": ["Boshlang", "Sinab ko'ring", "Qo'llab ko'ring"],
+    },
+}
+
+# Content Pillars - 6 rubrika, professional taqsimot
+CONTENT_PILLARS = {
+    "educational": {
+        "weight": 0.30,
+        "name": "📚 O'rgatish",
+        "description": "Qanday, nima, sabab - actionable bilim",
+        "templates": ["Step-by-step guide", "Checklist", "Framework", "Cheat sheet", "Common mistakes"],
+        "best_for": ["Monday", "Wednesday"],
+    },
+    "inspirational": {
+        "weight": 0.20,
+        "name": "💫 Ilhomlantirish",
+        "description": "Real case, success story, transformation",
+        "templates": ["Case study", "Before/After", "Journey", "Income report", "Failure lesson"],
+        "best_for": ["Wednesday", "Saturday"],
+    },
+    "actionable": {
+        "weight": 0.20,
+        "name": "🛠 Amaliy",
+        "description": "Darhol qo'llash mumkin vositalar/amallar",
+        "templates": ["Tool review", "Template", "Script", "Workflow", "Automation"],
+        "best_for": ["Tuesday", "Sunday"],
+    },
+    "entertainment": {
+        "weight": 0.15,
+        "name": "🎮 Ko'ngil ochar",
+        "description": "Meme, story, poll, quiz - engagement uchun",
+        "templates": ["Meme", "Story", "Poll/Quiz", "Challenge", "Prediction"],
+        "best_for": ["Friday"],
+    },
+    "authority": {
+        "weight": 0.10,
+        "name": "🎓 Ekspertlik",
+        "description": "Tahlil, prediction, professional opinion",
+        "templates": ["Market analysis", "Trend prediction", "Deep dive", "Opinion", "Comparison"],
+        "best_for": ["Saturday"],
+    },
+    "promotional": {
+        "weight": 0.05,
+        "name": "📦 Sotish",
+        "description": "Kurs, xizmat, mahsulot - faqat PRO/MAX uchun",
+        "templates": ["Course launch", "Service offer", "Product demo", "Testimonial", "Limited offer"],
+        "best_for": ["Any (limited)"],
+    },
+}
+
+# Pillar tanlash uchun haftalik jadval
+PILLAR_WEEKLY_SCHEDULE = {
+    0: "educational",    # Dushanba
+    1: "actionable",     # Seshanba
+    2: "educational",    # Chorshanba
+    3: "inspirational",  # Payshanba
+    4: "entertainment",  # Juma
+    5: "authority",      # Shanba
+    6: "actionable",     # Yakshanba
+}
+
+# Viral Mechanics - 5 ta viral mexanizm
+VIRAL_MECHANICS = {
+    "challenge": {
+        "name": "🏆 Challenge",
+        "description": "7-30 kunlik call-to-action zanjiri",
+        "duration_days": [7, 14, 21, 30],
+        "config_schema": {
+            "title": "string",
+            "daily_task_template": "string",
+            "completion_criteria": "string",
+            "reward": "string",
+            "hashtag": "string",
+        },
+    },
+    "poll_chain": {
+        "name": "📊 Poll Chain",
+        "description": "5-7 kunlik so'rovnoma zanjiri + yakuniy tahlil",
+        "duration_days": [5, 7],
+        "config_schema": {
+            "topic": "string",
+            "daily_questions": "array",
+            "final_analysis_prompt": "string",
+        },
+    },
+    "user_content": {
+        "name": "👥 User Content",
+        "description": "Foydalanuvchi materiallari konkursi",
+        "duration_days": [7, 14],
+        "config_schema": {
+            "topic": "string",
+            "submission_format": "string",
+            "winner_count": "int",
+            "prize": "string",
+            "selection_criteria": "string",
+        },
+    },
+    "giveaway": {
+        "name": "🎁 Giveaway",
+        "description": "Obuna + engagement = sovrin",
+        "duration_days": [3, 7],
+        "config_schema": {
+            "prize": "string",
+            "entry_requirements": "array",
+            "winner_count": "int",
+            "selection_method": "string",
+        },
+    },
+    "series": {
+        "name": "📖 Series",
+        "description": "Mavzuni 5-10 postga bo'lib ketkazish",
+        "duration_days": [5, 7, 10, 14, 30],
+        "config_schema": {
+            "topic": "string",
+            "parts_count": "int",
+            "part_titles": "array",
+            "cliffhanger_template": "string",
+        },
+    },
+}
+
+
 def format_card(card: Any) -> str:
     """16 xonali karta raqamini chiroyli ajratib beradi."""
     if not card:
@@ -221,6 +473,52 @@ def format_card(card: Any) -> str:
     if len(digits) == 16:
         return f"{digits[0:4]} {digits[4:8]} {digits[8:12]} {digits[12:16]}"
     return str(card)
+
+
+def get_hook_template(niche: str, template_type: str = None) -> str:
+    """Niche ga mos hook template qaytaradi."""
+    import random
+    if template_type and template_type in HOOK_TEMPLATES:
+        template = HOOK_TEMPLATES[template_type]
+    else:
+        template = random.choice(list(HOOK_TEMPLATES.values()))
+
+    params = HOOK_PARAMS.get(niche.lower(), HOOK_PARAMS["universal"])
+    # Parametrlarni to'ldirish
+    for key, values in params.items():
+        placeholder = "{" + key + "}"
+        if placeholder in template:
+            template = template.replace(placeholder, random.choice(values))
+    return template
+
+
+def get_cta_template(niche: str, template_type: str = None) -> str:
+    """Niche ga mos CTA template qaytaradi."""
+    import random
+    if template_type and template_type in CTA_TEMPLATES:
+        template = CTA_TEMPLATES[template_type]
+    else:
+        template = random.choice(list(CTA_TEMPLATES.values()))
+
+    params = CTA_PARAMS.get(niche.lower(), CTA_PARAMS["universal"])
+    for key, values in params.items():
+        placeholder = "{" + key + "}"
+        if placeholder in template:
+            template = template.replace(placeholder, random.choice(values))
+    return template
+
+
+def get_pillar_for_today() -> str:
+    """Bugungi kun uchun pillar tanlaydi."""
+    from datetime import datetime
+    from config import TZ
+    day = datetime.now(TZ).weekday()
+    return PILLAR_WEEKLY_SCHEDULE.get(day, "educational")
+
+
+def get_pillar_config(pillar_key: str) -> dict:
+    """Pillar konfiguratsiyasini qaytaradi."""
+    return CONTENT_PILLARS.get(pillar_key, CONTENT_PILLARS["educational"])
 
 
 def clean_channel_input(text: str):

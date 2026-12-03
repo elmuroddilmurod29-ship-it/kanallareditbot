@@ -3,6 +3,12 @@ MAIN.PY - AutoMedia (VOLTA AI) Asosiy Kirish Nuqtasi (Compatibility Entrypoint).
 Render (Procfile: web: python main.py) va lokal ishga tushirish uchun modulli bot.py ni chaqiradi.
 """
 import asyncio
+import os
+import sys
+
+_ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
 from bot import bot, dp, main
 from database import db, get_connection, q, q_async

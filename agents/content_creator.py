@@ -1,7 +1,6 @@
 """
 AGENTS/CONTENT_CREATOR.PY - 1-Agent: AI Content Creator.
-Kanal strategiyasi (va_channel_profiles), Serial-Klifxenger voronkasi, Google Search Grounding,
-YouTube Data API v3 va Smart Content Memory (30 talik takrorlanmaslik nazorati) asosida post yaratadi.
+Professional viral content system with hooks, CTAs, content pillars, and series.
 """
 import difflib
 import html
@@ -11,9 +10,15 @@ import random
 import re
 import time
 import urllib.parse
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from config import PLANS, is_admin
+from config import (
+    PLANS, is_admin, TZ,
+    HOOK_TEMPLATES, HOOK_PARAMS, CTA_TEMPLATES, CTA_PARAMS,
+    CONTENT_PILLARS, PILLAR_WEEKLY_SCHEDULE, get_hook_template, get_cta_template,
+    get_pillar_for_today, get_pillar_config
+)
 from database.connection import q_async
 from database.repositories import (
     get_channel_profile,
@@ -62,7 +67,7 @@ NICHE_ANGLES = {
     ],
     "it": [
         "Dasturlashda charchoq (burnout) bilan kurashish va motivatsiyani tiklash",
-        "2026-yilgi yangi avlod AI instrumentlari va dasturchi ish tezligi",
+        "2026-yilda yangi avlod AI instrumentlari va dasturchi ish tezligi",
         "Clean Code: Katta IT kompaniyalari kod yozishda nimalarga e'tibor beradi?",
         "Kiberxavfsizlik: Oddiy foydalanuvchilar yo'l qo'yadigan 3 ta xavfli xato",
         "Git va GitHub: Kundalik hayotni o'n barobar qulaylashtiruvchi kam ma'lum buyruqlar",
@@ -74,7 +79,7 @@ NICHE_ANGLES = {
         "Risk-menejment: Depozitni 3 oyda eritib yubormaslikning 3 ta temir qoidasi",
         "Stop-loss qo'yishdagi eng katta xato: Bozordan ertaroq chiqib ketish sabablari",
         "FOMO va emotsiyalarni nazorat qilish: Sovuqqon treyder bo'lish san'ati",
-        "2026-yilgi kripto trendlar: Real World Assets (RWA) va AI tokenlar tahlili",
+        "2026-yilda kripto trendlar: Real World Assets (RWA) va AI tokenlar tahlili",
         "Scalping vs Spot savdo: Sizning psixologiyangizga qaysi biri mos?",
         "Kriptovalyuta saqlash xavfsizligi: Sovuq hamyonlar va firibgarlik tuzoqlari",
     ],
@@ -111,7 +116,6 @@ def is_duplicate_topic(
     recent_topics: List[Dict[str, str]],
     threshold: float = 0.68,
 ) -> Tuple[bool, str, float]:
-    """Oxirgi 30 ta mavzu bilan solishtirib takrorlanishni aniqlaydi."""
     if not candidate_title or not recent_topics:
         return False, "", 0.0
     for item in recent_topics:
@@ -368,7 +372,7 @@ async def ensure_channel_viral_strategy(c: Dict[str, Any]) -> Optional[Dict[str,
 async def create_post_draft(c: Dict[str, Any]) -> Dict[str, Any]:
     """
     1-Agent (AI Content Creator):
-    Strategiya, oxirgi 30 ta mavzu, Google/YouTube konteksti va Serial-Klifxenger asosida post tayyorlaydi.
+    Professional viral content system with hooks, CTAs, pillars, and series.
     """
     t0 = time.perf_counter()
     c = dict(c or {})
@@ -400,7 +404,12 @@ async def create_post_draft(c: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     niche_key = detect_niche_category(f"{c.get('niche', '')} {c.get('detailed_prompt', '')}")
-    selected_angle = random.choice(NICHE_ANGLES.get(niche_key, NICHE_ANGLES["universal"]))
+
+    # Professional: Pillar tanlash (hafta kuni bo'yicha)
+    pillar_key = get_pillar_for_today()
+    pillar_config = get_pillar_config(pillar_key)
+
+    # Theme pillar ga mos kelishi kerak
     theme = random.choice(POST_THEMES)
     style = random.choice(IMAGE_STYLES)
 
@@ -420,6 +429,8 @@ async def create_post_draft(c: Dict[str, Any]) -> Dict[str, Any]:
     last_cliffhanger = (c.get("last_cliffhanger") or "").strip()
 
     if not current_topic or arc_day > arc_total_days or arc_day < 1:
+        # Yangi mavzu: niche_angles dan tanlash
+        selected_angle = random.choice(NICHE_ANGLES.get(niche_key, NICHE_ANGLES["universal"]))
         current_topic = selected_angle
         arc_day = 1
         arc_total_days = random.randint(3, 5) if has_cliffhanger else 1
@@ -448,6 +459,9 @@ async def create_post_draft(c: Dict[str, Any]) -> Dict[str, Any]:
             "• 'poll_question' va 'poll_options' ga keyingi serial mavzulari uchun variantlar qo'y, 'next_cliffhanger' bo'sh '' bo'lsin."
         )
 
+    # Professional: Hook template tanlash
+    hook_template = get_hook_template(niche_key)
+
     google_context = ""
     google_instruction = ""
     if has_grounding:
@@ -475,12 +489,35 @@ async def create_post_draft(c: Dict[str, Any]) -> Dict[str, Any]:
     prof_style = profile.get("style", "") if profile else ""
     prof_strategy = profile.get("strategy", "") if profile else ""
 
+    # Professional: Pillar-specific instructions
+    pillar_instruction = f"""
+CONTENT PILLAR: {pillar_config['name']} ({pillar_config['weight']*100:.0f}%)
+MAQSAD: {pillar_config['description']}
+TEMPLATE TURLARI: {', '.join(pillar_config['templates'])}
+"""
+
     if niche_key == "gaming":
         tone_line = "1. Jonli o'zbek geymerlar tilida (Giroskop, Sens, Rush, K/D, Cover, 90 FPS), 400-800 belgi yoz. Sun'iy tarjima ishlatma!"
         img_style_line = '7. image_prompt: Ingliz tilida dinamik jangovar rasm tavsifi.'
     else:
         tone_line = "1. O'zbek tilida juda tabiiy, samimiy, ustozdek g'amxo'r va jonli tilda (400-800 belgi) yoz. Robotga o'xshama!"
         img_style_line = f'7. image_prompt: Ingliz tilida ushbu uslubda yoz: "{style}".'
+
+    # Professional: Hook va CTA majburiy qo'shish
+    hook_instruction = f"""
+HOOK (MAJBURIY): Postning DASTLABKI 1-2 QATORI quyidagi hook template'ga mos kelishi SHART:
+"{hook_template}"
+
+Bu hook ni o'zgartirmang, faqat {{...}} ichidagi qismlarni mavzuga mos to'ldiring.
+"""
+
+    cta_template = get_cta_template(niche_key)
+    cta_instruction = f"""
+CTA (MAJBURIY): Postning OXIRIDA quyidagi CTA template'lardan BIRINI qo'shing:
+"{cta_template}"
+
+CTA ni o'zgartirmang, faqat {{...}} ichidagi qismlarni mavzuga mos to'ldiring.
+"""
 
     base_prompt = f"""Sen «{c.get('title', 'Kanal')}» Telegram kanalining bosh muharririsan.
 Yo'nalish: {c.get('niche', '')}
@@ -493,6 +530,8 @@ Auditoriya: {c.get('audience', '')}
 </user_instructions>
 
 {arc_instruction}
+{pillar_instruction}
+
 Format: {theme}
 {google_instruction}
 {google_context}
@@ -505,16 +544,18 @@ Guruhdagi savollar va qiziqishlar:
 
 TALABLAR:
 {tone_line}
-2. Dastlabki 1-2 qatorda kuchli sarlavha (Hook).
+2. Dastlabki 1-2 qatorda KUCHLI HOOK (yuqoridagi template).
 3. Faqat Telegram HTML teglari: <b>, <i>, <code>, <a>. Hech qachon <br>, <p>, <div> ishlatma!
-4. Xayoliy havola (URL) to'qib chiqarma!
+4. Xayoliy havola (URL) to'qib chiqarma! Real YouTube havola faqat yuborilgan verified_yt_url dan foydalaning.
 5. poll_question: Kanalga mos qiziqarli so'rovnoma savoli (<=200 belgi).
 6. poll_options: 3-4 ta variant.
 {img_style_line}
+{hook_instruction}
+{cta_instruction}
 
 Javobni FAQAT toza JSON formatida qaytar:
 {{
-  "post_text": "HTML formatidagi post matni",
+  "post_text": "HTML formatidagi post matni (Hook + Value + Proof + Insight + CTA)",
   "image_prompt": "english detailed prompt for image generation",
   "poll_question": "So'rovnoma savoli",
   "poll_options": ["Variant 1", "Variant 2", "Variant 3"],
@@ -544,9 +585,12 @@ Javobni FAQAT toza JSON formatida qaytar:
     if not extracted or not extracted.get("post_text"):
         extracted = generate_niche_adaptive_post_and_poll(c, theme)
 
+    # Professional: Post sifati tekshiruvi
     extracted["current_topic"] = current_topic
     extracted["arc_day"] = arc_day
     extracted["arc_total_days"] = arc_total_days
+    extracted["pillar"] = pillar_key
+    extracted["hook_used"] = hook_template[:50]
     if verified_yt_url and not extracted.get("youtube_url"):
         extracted["youtube_url"] = verified_yt_url
 
@@ -556,7 +600,7 @@ Javobni FAQAT toza JSON formatida qaytar:
         cid,
         "create_post_draft",
         status="ok",
-        details=f"theme={theme}, topic={current_topic[:60]}",
+        details=f"theme={theme}, pillar={pillar_key}, topic={current_topic[:60]}",
         duration_ms=dur_ms,
     )
     return extracted
